@@ -99,6 +99,7 @@ public partial class App : Application
         _tray.EditKeysRequested += EditKeys;
         _tray.EditPersonalityRequested += EditPersonality;
         _tray.TestGeminiRequested += _selfTest.RunFromTray;
+        _tray.TestMotionRequested += () => PlayMotionTour();
         // The M3.1 overlay slice of the menu: settings the character consumes.
         _tray.FollowMouseToggled += v => _settings.FollowMouse = v;
         _tray.CursorSizeSelected += v => _settings.CursorSize = v;
@@ -122,7 +123,7 @@ public partial class App : Application
         });
         _overlay.Show();
         var demoOut = Environment.GetEnvironmentVariable("BLUEY_DEMO_OUT");
-        RunDemoIfAsked(demoOut);
+        RunDemoIfAsked(e.Args, demoOut);
 
         // The original asks for an API key on first launch, half a second in (skipped in screenshot demo runs).
         if (string.IsNullOrEmpty(demoOut) && _keys.Get("gemini") is null)
@@ -134,9 +135,13 @@ public partial class App : Application
         }
     }
 
-    private void RunDemoIfAsked(string? demoOut)
+    private readonly List<System.Windows.Threading.DispatcherTimer> _tourTimers = new();
+
+    private void RunDemoIfAsked(string[] args, string? demoOut)
     {
-        var mode = Environment.GetEnvironmentVariable("BLUEY_DEMO_BUBBLE");
+        var mode = args.Any(a => string.Equals(a, "--demo-tour", StringComparison.OrdinalIgnoreCase))
+            ? "tour"
+            : Environment.GetEnvironmentVariable("BLUEY_DEMO_BUBBLE");
         if (string.IsNullOrWhiteSpace(mode) && string.IsNullOrWhiteSpace(demoOut)) return;
 
         var width = SystemParameters.PrimaryScreenWidth;
@@ -150,35 +155,7 @@ public partial class App : Application
             var normalized = mode.Trim().ToLowerInvariant();
             if (normalized == "tour")
             {
-                ScheduleOnce(0.3, () =>
-                {
-                    _overlay.TrailOverride = string.IsNullOrWhiteSpace(trailEnv) ? "comet" : trailEnv;
-                    _overlay.Engine.SetMode(CursorMode.Pinned(width * 0.28, height * 0.35));
-                });
-                ScheduleOnce(1.5, () =>
-                {
-                    _overlay.ClickEffect(_overlay.Engine.Tip, right: false);
-                    _overlay.Bubble(KeyLabel.Format(Environment.GetEnvironmentVariable("BLUEY_DEMO_TEXT") ?? "ctrl+t"), life: 1.6);
-                });
-                ScheduleOnce(2.3, () => _overlay.TypedEffect("Bluey"));
-                ScheduleOnce(3.2, () =>
-                {
-                    _overlay.TrailOverride = "string";
-                    _overlay.Engine.SetMode(CursorMode.Pinned(width * 0.72, height * 0.52));
-                });
-                ScheduleOnce(4.4, () =>
-                {
-                    _overlay.ClickEffect(_overlay.Engine.Tip, right: true);
-                    _overlay.Bubble(KeyLabel.Format("ctrl+shift+p"), life: 1.4);
-                });
-                ScheduleOnce(5.8, () =>
-                {
-                    _overlay.GoHome();
-                });
-                ScheduleOnce(7.4, () =>
-                {
-                    _overlay.TrailOverride = null;
-                });
+                PlayMotionTour(trailEnv);
             }
             else
             {
@@ -189,7 +166,7 @@ public partial class App : Application
                 ScheduleOnce(0.35, () =>
                 {
                     if (normalized != "home")
-                        _overlay.Engine.SetMode(CursorMode.Pinned(thing.Left + thing.Width / 2, thing.Bottom + 3));
+                        _overlay.FlyTo(new Pt(thing.Left + thing.Width / 2, thing.Bottom + 3));
                     _overlay.Bubble(label, life: 2.0);
                 });
                 ScheduleOnce(1.15, () =>
@@ -214,7 +191,50 @@ public partial class App : Application
         }
     }
 
-    private static void ScheduleOnce(double seconds, Action action)
+    private void PlayMotionTour(string? trailEnv = null)
+    {
+        foreach (var t in _tourTimers) t.Stop();
+        _tourTimers.Clear();
+
+        Log("previewing M3.2 motion & effects");
+        var width = SystemParameters.PrimaryScreenWidth;
+        var height = SystemParameters.PrimaryScreenHeight;
+        _overlay.ShowCursorOverride = true;
+
+        ScheduleTour(0.15, () =>
+        {
+            _overlay.TrailOverride = string.IsNullOrWhiteSpace(trailEnv) ? "comet" : trailEnv;
+            _overlay.FlyTo(new Pt(width * 0.28, height * 0.35));
+        });
+        ScheduleTour(1.35, () =>
+        {
+            _overlay.ClickEffect(_overlay.Engine.Tip, right: false);
+            _overlay.Bubble(KeyLabel.Format(Environment.GetEnvironmentVariable("BLUEY_DEMO_TEXT") ?? "ctrl+t"), life: 1.5);
+        });
+        ScheduleTour(2.05, () => _overlay.TypedEffect("Bluey"));
+        ScheduleTour(2.75, () => _overlay.FlyTo(new Pt(width * 0.28, height * 0.72)));
+        ScheduleTour(3.2, () =>
+        {
+            _overlay.TrailOverride = "string";
+            _overlay.FlyTo(new Pt(width * 0.72, height * 0.44));
+        });
+        ScheduleTour(4.45, () =>
+        {
+            _overlay.ClickEffect(_overlay.Engine.Tip, right: true);
+            _overlay.Bubble(KeyLabel.Format("ctrl+shift+p"), life: 1.4);
+        });
+        ScheduleTour(6.0, () => _overlay.GoHome());
+        ScheduleTour(7.6, () =>
+        {
+            _overlay.TrailOverride = null;
+            _overlay.ShowCursorOverride = null;
+        });
+    }
+
+    private void ScheduleTour(double seconds, Action action) =>
+        _tourTimers.Add(ScheduleOnce(seconds, action));
+
+    private static System.Windows.Threading.DispatcherTimer ScheduleOnce(double seconds, Action action)
     {
         var timer = new System.Windows.Threading.DispatcherTimer
             { Interval = TimeSpan.FromSeconds(seconds) };
@@ -224,6 +244,7 @@ public partial class App : Application
             action();
         };
         timer.Start();
+        return timer;
     }
 
     /// <summary>Ctrl+Alt+Space or the menu item — same as double-tapping him on the phone.</summary>

@@ -821,11 +821,13 @@ layers (`GooglyWindows/OverlayWindow.cs`), plus `BLUEY_DEMO_*` showcase hooks:
   `Berry2` border and `Fredoka 19 pt` text, spring pop (`k = 100, damping = 0.55`),
   flipping left of the tip near the right edge, formatted via `KeyLabel.Format`
   (`cmd/meta/super → Ctrl`, `↩`, arrows, etc.).
-- **Demo & capture hooks (`App.xaml.cs`):** `BLUEY_DEMO_BUBBLE=top|middle|home|tour`,
-  `BLUEY_DEMO_TEXT`, `BLUEY_DEMO_TRAIL=comet|string`, `BLUEY_DEMO_AT`, and
+- **Demo, CLI & tray preview hooks (`App.xaml.cs`, `TrayIcon.cs`):**
+  `Preview M3.2 Motion…` diagnostic tray menu item (1 click from File Explorer),
+  `--demo-tour` CLI flag, and `BLUEY_DEMO_BUBBLE=top|middle|home|tour` /
+  `BLUEY_DEMO_TEXT` / `BLUEY_DEMO_TRAIL=comet|string` / `BLUEY_DEMO_AT` /
   `BLUEY_DEMO_OUT=<path.png>`.
 
 Tests after edits: `61/61` protocol fixtures, `174/174` .NET tests (8 new
 `CursorEffectsTests`), `155/155` Android unit tests, and visual WPF snapshot
-verification (`m32_comet_flight.png`, `m32_string_effects.png`). Pending user
-hardware sign-off (`BLUEY_DEMO_BUBBLE=tour`) before M3.3.
+verification (`m32_comet_flight.png`, `m32_string_effects.png`, `m32_tour_redirect.png`).
+Pending user hardware sign-off (`Preview M3.2 Motion…` / `BLUEY_DEMO_BUBBLE=tour`) before M3.3.

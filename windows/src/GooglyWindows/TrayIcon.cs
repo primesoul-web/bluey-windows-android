@@ -34,6 +34,8 @@ public sealed class TrayIcon : IDisposable
     public event Action? EditPersonalityRequested;
     /// <summary>Port addition (diagnostics): the user picked “Test Gemini Connection…”.</summary>
     public event Action? TestGeminiRequested;
+    /// <summary>Port addition (M3.2 diagnostics): preview flights, trails, effects, and label pills.</summary>
+    public event Action? TestMotionRequested;
     /// <summary>Forwards WM_HOTKEY (the argument is the hotkey id).</summary>
     public event Action<int>? HotKeyMessage;
 
@@ -209,6 +211,10 @@ public sealed class TrayIcon : IDisposable
         var test = new MenuItem { Header = "Test Gemini Connection…" };
         test.Click += (_, _) => TestGeminiRequested?.Invoke();
         menu.Items.Add(test);
+
+        var motion = new MenuItem { Header = "Preview M3.2 Motion…" };
+        motion.Click += (_, _) => TestMotionRequested?.Invoke();
+        menu.Items.Add(motion);
 
         menu.Items.Add(new Separator());
 

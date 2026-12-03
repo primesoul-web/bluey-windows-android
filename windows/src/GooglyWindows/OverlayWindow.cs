@@ -71,8 +71,10 @@ public sealed class OverlayWindow : Window
     private readonly List<ScaleTransform> _socketScales = new();
     private readonly List<TranslateTransform> _pupilOffsets = new();
 
-    /// <summary>Optional transient trail mode override (used by demo choreography without touching saved settings).</summary>
+    /// <summary>Optional transient overrides (used by demo/preview choreography without mutating saved settings).</summary>
     public string? TrailOverride { get; set; }
+    public bool? ShowCursorOverride { get; set; }
+    private bool ShowCursorEffective => ShowCursorOverride ?? _settings.ShowCursor;
 
     private (double side, bool glow, double dpi)? _builtArt;
 
@@ -174,15 +176,26 @@ public sealed class OverlayWindow : Window
         };
         _engine.OnLaunch += point =>
         {
-            _effects.Puff(point, _settings.ShowCursor, CurrentNow);
+            _effects.Puff(point, ShowCursorEffective, CurrentNow);
             _root.InvalidateVisual();
         };
     }
 
     private double CurrentNow => _clock.Elapsed.TotalSeconds;
 
+    /// <summary>Flies the cursor to a pinned point in DIPs and wakes the vsync loop immediately.</summary>
+    public void FlyTo(Pt point)
+    {
+        _engine.SetMode(CursorMode.Pinned(point.X, point.Y));
+        _root.InvalidateVisual();
+    }
+
     /// <summary>Parks the cursor at its idle home (tucked when following mouse, else docked).</summary>
-    public void GoHome() => _engine.SetMode(_settings.FollowMouse ? CursorMode.Following : CursorMode.Docked);
+    public void GoHome()
+    {
+        _engine.SetMode(_settings.FollowMouse ? CursorMode.Following : CursorMode.Docked);
+        _root.InvalidateVisual();
+    }
 
     /// <summary>Triggers the click burst effect (Berry3 ring for right-click + 6 spinning stars).</summary>
     public void ClickEffect(Pt point, bool right = false)
@@ -197,16 +210,16 @@ public sealed class OverlayWindow : Window
     public void TypedEffect(string text)
     {
         var now = CurrentNow;
-        if (!_settings.ShowCursor || _engine.Opacity <= 0.1 || string.IsNullOrEmpty(text)) return;
+        if (!ShowCursorEffective || _engine.Opacity <= 0.1 || string.IsNullOrEmpty(text)) return;
         _engine.Press(0.035, now);
-        _effects.Typed(text, _engine.Tip, _engine.Size, _engine.Opacity, _settings.ShowCursor, now);
+        _effects.Typed(text, _engine.Tip, _engine.Size, _engine.Opacity, ShowCursorEffective, now);
         _root.InvalidateVisual();
     }
 
     /// <summary>Pops a key/action label pill beside the cursor (replacing any previous label).</summary>
     public void Bubble(string text, double life = 1.4)
     {
-        _effects.ShowBubble(text, _settings.ShowCursor, CurrentNow, life);
+        _effects.ShowBubble(text, ShowCursorEffective, CurrentNow, life);
         _root.InvalidateVisual();
     }
 
@@ -568,7 +581,7 @@ public sealed class OverlayWindow : Window
         _cursorScale.ScaleX = squish;
         _cursorScale.ScaleY = squish;
         _cursorRotate.Angle = _engine.Angle * 180 / Math.PI; // y-down engine space = WPF's
-        _cursor.Opacity = _settings.ShowCursor ? _engine.Opacity : 0;
+        _cursor.Opacity = ShowCursorEffective ? _engine.Opacity : 0;
 
         // Its eyes look where it's heading, and back at the tip when it stops.
         // They blink now and then.
@@ -596,7 +609,7 @@ public sealed class OverlayWindow : Window
             _socketScales[i].ScaleY = blinking ? 0.12 : 1;
         }
 
-        var visible = _settings.ShowCursor;
+        var visible = ShowCursorEffective;
         var trailMode = TrailOverride ?? _settings.Trail;
         RenderTrail(now, speed, visible, trailMode);
         RenderString(now, dt, bounds, visible, trailMode);
