@@ -53,7 +53,7 @@ jobs:
       # Build B — self-contained single-file (no runtime needed; Windows-built,
       # unlike the Linux cross-build that SmartScreen/AV flag).
       - name: Build (self-contained single file)
-        run: dotnet publish windows/src/GooglyWindows/GooglyWindows.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o artifacts/selfcontained
+        run: dotnet publish windows/src/GooglyWindows/GooglyWindows.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o artifacts/selfcontained
 
       - name: Zip both builds
         shell: pwsh

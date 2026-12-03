@@ -42,7 +42,6 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
-import dev.bluey.client.link.FaceState
 import dev.bluey.client.link.Mood
 import dev.bluey.client.link.Packet
 import dev.bluey.client.link.PcLink
@@ -74,7 +73,9 @@ class MainActivity : ComponentActivity() {
     private lateinit var store: SessionStore
 
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val faceState = mutableStateOf(FaceState.create())
+    private val clockStartNanos = System.nanoTime()
+    // One clock for the animator: face packets stamp arrivals, frames step the springs.
+    private val animatorNow: () -> Double = { (System.nanoTime() - clockStartNanos) / 1_000_000_000.0 }
     private val liveState = mutableStateOf(LiveVoice.State.Asleep)
     private val sessionError = mutableStateOf<String?>(null)
     private var micPermissionAnswer: ((Boolean) -> Unit)? = null
@@ -120,13 +121,17 @@ class MainActivity : ComponentActivity() {
             WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
 
         setContent {
-            BlueyRoot(link, live, store, animator, faceState, liveState, sessionError)
+            BlueyRoot(link, live, store, animator, animatorNow, liveState, sessionError)
         }
     }
 
     /** Connects the live voice to the PC: keys, tools, captions and wake/sleep. */
     private fun wireLiveVoice(animator: FaceAnimator) {
-        link.onFace = { face -> faceState.value = face }
+        // Call animator.receive directly on every packet instead of bouncing through
+        // Compose State + LaunchedEffect: identical 1 Hz heartbeats (e.g. while resting
+        // with a still mouse) compare equal on FaceState, which dropped every repeat
+        // and let FaceAnimator's 2.5 s liveness timeout wake him back to Listening.
+        link.onFace = { face -> animator.receive(face, animatorNow()) }
         link.onCommand = { command ->
             when (command) {
                 "wake" -> live.wake()
@@ -249,6 +254,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        super.onStop()
         // The link stops (like the original's scenePhase handler). The session itself
         // stays alive; Android silences background mics — a foreground mic service is
         // planned for M6 polish (see PROGRESS.md known issues).
@@ -267,7 +273,7 @@ private fun BlueyRoot(
     live: LiveVoice,
     store: SessionStore,
     animator: FaceAnimator,
-    faceState: androidx.compose.runtime.State<FaceState>,
+    now: () -> Double,
     liveState: androidx.compose.runtime.State<LiveVoice.State>,
     sessionError: androidx.compose.runtime.MutableState<String?>,
 ) {
@@ -277,18 +283,8 @@ private fun BlueyRoot(
     var showApp by remember { mutableStateOf(false) }
     val view = LocalView.current
 
-    // One clock for the animator: face packets stamp arrivals, frames step the springs.
-    val now: () -> Double = remember {
-        val start = System.nanoTime()
-        return@remember { (System.nanoTime() - start) / 1_000_000_000.0 }
-    }
-
     LaunchedEffect(connected) {
         if (connected) showPairing.value = false
-    }
-
-    LaunchedEffect(faceState.value) {
-        animator.receive(faceState.value, now())
     }
 
     // A session problem is never silent: it stays up until the next attempt (and a

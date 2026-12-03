@@ -395,4 +395,19 @@ public class CursorMathTests
         Assert.Equal(-0.5, face.GazeY, 6);
         rig.Engine.GazeOverride = null;
     }
+
+    [Fact]
+    public void Cursor_art_layout_keeps_the_tip_at_origin_and_pads_around_all_sides()
+    {
+        foreach (var size in new[] { 48.0, 72.0, 96.0, 120.0 })
+        {
+            var layout = CursorArtLayout.ForSize(size);
+            // Teardrop origin inside _cursor must land at (0, 0) where rotation/eyes live.
+            Assert.Equal(0, layout.HostLeft + layout.PathOffset, 9);
+            Assert.Equal(0, layout.HostTop + layout.PathOffset, 9);
+            // Host extends symmetrically past [0, size] on every edge for the shadow glow.
+            Assert.Equal(size + 2 * layout.Padding, layout.HostSize, 9);
+            Assert.True(layout.Padding > 0);
+        }
+    }
 }

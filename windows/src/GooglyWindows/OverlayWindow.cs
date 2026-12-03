@@ -70,6 +70,7 @@ public sealed class OverlayWindow : Window
 
     // Where the eyes look (engine-space unit vector), eased every frame.
     private Pt _look = new(-0.7, -0.7);
+    private Pt? _lastMouse;
 
     public OverlayWindow(PhoneServer server, HostSettings settings)
     {
@@ -216,10 +217,15 @@ public sealed class OverlayWindow : Window
         var dt = _lastFrame == 0 ? 1.0 / 60 : CursorClock.ClampDt(now - _lastFrame);
         _lastFrame = now;
 
-        if (!NativeMethods.GetCursorPos(out var point)) return;
-        var mouse = ScreenToDip(point.X, point.Y);
         var bounds = new Sz(SystemParameters.PrimaryScreenWidth, SystemParameters.PrimaryScreenHeight);
         if (bounds.Width <= 0 || bounds.Height <= 0) return;
+
+        // Keep ticking and sending face heartbeats even if GetCursorPos fails
+        // (e.g. UAC prompt, lock screen, or non-input desktop) so the phone's 10 s
+        // watchdog does not drop the link.
+        if (NativeMethods.GetCursorPos(out var point))
+            _lastMouse = ScreenToDip(point.X, point.Y);
+        var mouse = _lastMouse ?? new Pt(bounds.Width / 2, bounds.Height / 2);
 
         _engine.Step(dt, now, mouse, bounds);
         Render(now, dt);
@@ -263,7 +269,10 @@ public sealed class OverlayWindow : Window
 
         // The body: a square with three fully rounded corners and one sharp one (the
         // tip), drawn top-down (y down) so the art matches the engine's coordinates.
-        var padding = side * 0.45;
+        // The cached host expands by `padding` on every side for the shadow glow, while
+        // the teardrop paths sit at `(padding, padding)` inside it so the tip stays at
+        // `(0, 0)` of `_cursor` (aligned with the rotation pivot and the eye sockets).
+        var layout = CursorArtLayout.ForSize(side);
         var path = new System.Windows.Shapes.Path
         {
             Data = TeardropGeometry(side, 6 * k),
@@ -281,10 +290,10 @@ public sealed class OverlayWindow : Window
                     Color = Palette.Berry4, Opacity = 0.45, BlurRadius = 16 * k, ShadowDepth = 0,
                 },
         };
-        Canvas.SetLeft(path, 0);
-        Canvas.SetTop(path, 0);
-        _bodyHost.Width = side;
-        _bodyHost.Height = side;
+        Canvas.SetLeft(path, layout.PathOffset);
+        Canvas.SetTop(path, layout.PathOffset);
+        _bodyHost.Width = layout.HostSize;
+        _bodyHost.Height = layout.HostSize;
         _bodyHost.Children.Clear();
         _bodyHost.Children.Add(path);
         // The shine rides on top of the gradient inside the same cached host.
@@ -293,10 +302,12 @@ public sealed class OverlayWindow : Window
             Data = TeardropGeometry(side, 6 * k),
             Fill = ShineBrush(side),
         };
+        Canvas.SetLeft(shine, layout.PathOffset);
+        Canvas.SetTop(shine, layout.PathOffset);
         _bodyHost.Children.Add(shine);
         _bodyHost.CacheMode = new BitmapCache(dpi);
-        Canvas.SetLeft(_bodyHost, -padding);
-        Canvas.SetTop(_bodyHost, -padding);
+        Canvas.SetLeft(_bodyHost, layout.HostLeft);
+        Canvas.SetTop(_bodyHost, layout.HostTop);
         if (!_cursor.Children.Contains(_bodyHost)) _cursor.Children.Insert(0, _bodyHost);
 
         // The eyes: two sockets at the design positions, white + pupil, blinking via

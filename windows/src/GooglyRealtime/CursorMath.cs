@@ -487,6 +487,34 @@ public sealed class CursorEngine
     }
 }
 
+/// <summary>
+/// Pure geometry for the cached teardrop art host (M3.1): expands the host by
+/// <c>0.45 * side</c> padding on every edge for the drop-shadow glow while keeping the
+/// teardrop tip at cursor-local <c>(0, 0)</c> (matching <c>TeardropLayer</c> in
+/// <c>Mac/CursorOverlay.swift</c>, where <c>body.frame</c> is offset by
+/// <c>-padding</c> and the context translates by <c>+padding</c>).
+/// </summary>
+public readonly record struct CursorArtLayout(
+    double Side,
+    double Padding,
+    double HostLeft,
+    double HostTop,
+    double HostSize,
+    double PathOffset)
+{
+    public static CursorArtLayout ForSize(double side)
+    {
+        var padding = side * 0.45;
+        return new CursorArtLayout(
+            Side: side,
+            Padding: padding,
+            HostLeft: -padding,
+            HostTop: -padding,
+            HostSize: side + padding * 2,
+            PathOffset: padding);
+    }
+}
+
 /// <summary>The clock discipline every overlay frame obeys (vsync jitter tamed).</summary>
 public static class CursorClock
 {

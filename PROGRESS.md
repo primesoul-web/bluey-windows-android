@@ -763,3 +763,39 @@ in `ui/TapToStopTest.kt`). Untested on hardware (honest): the phantom-tap
 fix itself and the asleep-phone stillness run — both need the Redmi Note
 10S and the PC in hand; the sandbox verified the decision logic, the
 engine math and the log forensics only.
+
+## v0.4.3 — M3.1 hardware verified + six fixes across PC and Android
+
+All M1, M2, and M3.1 behavior verified on real hardware (Windows desktop +
+Redmi Note 12 Pro 5G: `log.txt` multi-turn Gemini Live voice session, docked
+teardrop cursor at `48–120 pt` with `Cursor Glow` / `Show Cursor`, mouse
+eye-tracking, and mouse-stillness sleep):
+
+1. **Android `onStop` lifecycle crash (`MainActivity.kt`):** added missing
+   `super.onStop()` so backgrounding/switching apps no longer throws
+   `SuperNotCalledException`.
+2. **Android blink clipping (`FaceView.kt`):** replaced `return@withTransform` on
+   `open <= 0.2f` (which exited `drawBody`'s outer transform and hid the right eye
+   and mouth during every blink) with an `if (open > 0.2f)` block around that eye's
+   inner drawing.
+3. **Android phone self-wake on identical 1 Hz heartbeats (`MainActivity.kt`):**
+   removed the `mutableStateOf(FaceState)` + `LaunchedEffect(faceState.value)` hop,
+   which structurally deduplicated identical `RESTING` heartbeats and caused
+   `FaceAnimator` to hit its 2.5 s liveness timeout; `link.onFace` now stamps
+   `animator.receive(face, animatorNow())` directly (pinned by `FaceAnimatorTest`).
+4. **Windows cursor glow clipping & tip pivot alignment (`OverlayWindow.cs`,
+   `CursorMath.cs`):** expanded `_bodyHost` via `CursorArtLayout.ForSize(side)` with
+   `0.45 * side` padding on all sides and offset both teardrop and shine paths inside
+   it so the tip stays at `(0, 0)` aligned with the rotation pivot and eyes (pinned by
+   `CursorMathTests`).
+5. **Windows face heartbeat resilience on `GetCursorPos` failure
+   (`OverlayWindow.cs`):** fell back to cached `_lastMouse` when `GetCursorPos`
+   fails (UAC/lock/non-input desktop) so face heartbeats keep keeping the link alive
+   instead of dropping the phone after 10 s.
+6. **Windows self-contained single-file publish (`.github/workflows/ci.yml`) & test
+   timing (`PhoneServerTests.cs`):** added `-p:IncludeNativeLibrariesForSelfExtract=true`
+   to the self-contained CI publish so `Bluey.exe` inside `Bluey-windows-selfcontained.zip`
+   runs standalone without loose WPF native DLLs, and stabilized the throttle test on
+   Windows' 15.6 ms timer tick.
+
+Unified release version: **v0.4.3** (Windows `0.4.3`, Android `0.4.3` / `versionCode 11`).

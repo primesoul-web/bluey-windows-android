@@ -167,13 +167,16 @@ public class PhoneServerTests
         await phone.NextAsync(); // hello (no face yet — none was ever sent)
 
         var face = FaceState.Create(0, 0, Mood.listening, 0);
-        for (var i = 0; i < 60; i++)
+        // Drive by wall clock instead of fixed iteration count: on Windows' 15.6 ms
+        // timer tick, 60 × Task.Delay(20) takes ~1.9–2.1 s and crosses a 2nd resend.
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        while (sw.ElapsedMilliseconds < 1250)
         {
             harness.Server.Send(face);
             await Task.Delay(20);
         }
 
-        // 1.2 s of identical faces → exactly one delivery (t=0) plus the ≥1 s resend (t≈1.0)
+        // 1.25 s of identical faces → exactly one delivery (t=0) plus the ≥1 s resend (t≈1.0)
         var first = await phone.NextAsync();
         Assert.NotNull(first.Face);
         var second = await phone.NextAsync(TimeSpan.FromSeconds(3));

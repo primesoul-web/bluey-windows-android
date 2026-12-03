@@ -219,60 +219,60 @@ private fun DrawScope.drawBody(
                         addOval(Rect(whiteLeft, whiteTop, whiteLeft + whiteW, whiteTop + whiteH))
                     }
                     drawPath(whitePath, color = Color.White)
-                    if (open <= 0.2f) return@withTransform
-
-                    var gx = f.gazeX.toFloat()
-                    var gy = f.gazeY.toFloat()
-                    val len = hypot(gx, gy)
-                    if (len > 1) {
-                        gx /= len
-                        gy /= len
-                    }
-                    // Eyes converge a little when looking down close, and reach further for a livelier look.
-                    val reach = 50f
-                    val r = 46f * f.pupil.toFloat()
-                    var pupilX = c.x + gx * reach - side * 3f
-                    var pupilY = c.y + gy * reach * open
-                    if (f.mood == Mood.SLEEPY) pupilY = max(pupilY, c.y) + 28f // eyes sink under heavy lids
-                    clipPath(whitePath) {
-                        drawCircle(ink, radius = r, center = Offset(pupilX, pupilY))
-                        // Two catchlights make them shine.
-                        drawOval(
-                            Color.White,
-                            topLeft = Offset(pupilX - r * 0.58f, pupilY - r * 0.72f),
-                            size = Size(r * 0.56f, r * 0.56f),
-                        )
-                        drawOval(
-                            Color.White.copy(alpha = 0.85f),
-                            topLeft = Offset(pupilX + r * 0.28f, pupilY + r * 0.22f),
-                            size = Size(r * 0.24f, r * 0.24f),
-                        )
-                        // Happy cheeks push up from below as he smiles.
-                        if (f.squint > 0.02) {
-                            fillSkin(Path().apply {
-                                addOval(Rect(c.x - 110f, c.y + 95f * open - 70f * f.squint.toFloat(), c.x + 110f, c.y + 95f * open - 70f * f.squint.toFloat() + 160f))
-                            })
+                    if (open > 0.2f) {
+                        var gx = f.gazeX.toFloat()
+                        var gy = f.gazeY.toFloat()
+                        val len = hypot(gx, gy)
+                        if (len > 1) {
+                            gx /= len
+                            gy /= len
                         }
-                        // Heavy, droopy lids when he's getting sleepy.
-                        if (f.mood == Mood.SLEEPY) {
-                            val droop = 0.5 + 0.06 * sin(f.time * 1.3)
-                            fillSkin(Path().apply {
-                                addRect(Rect(c.x - 100f, whiteTop - 10f, c.x + 100f, whiteTop - 10f + whiteH * droop.toFloat() + 10f))
-                            })
-                            val lidY = whiteTop + whiteH * droop.toFloat()
-                            drawLine(
-                                navy.copy(alpha = 0.7f),
-                                Offset(c.x - 92f, lidY),
-                                Offset(c.x + 92f, lidY),
-                                strokeWidth = 8f,
-                                cap = StrokeCap.Round,
+                        // Eyes converge a little when looking down close, and reach further for a livelier look.
+                        val reach = 50f
+                        val r = 46f * f.pupil.toFloat()
+                        var pupilX = c.x + gx * reach - side * 3f
+                        var pupilY = c.y + gy * reach * open
+                        if (f.mood == Mood.SLEEPY) pupilY = max(pupilY, c.y) + 28f // eyes sink under heavy lids
+                        clipPath(whitePath) {
+                            drawCircle(ink, radius = r, center = Offset(pupilX, pupilY))
+                            // Two catchlights make them shine.
+                            drawOval(
+                                Color.White,
+                                topLeft = Offset(pupilX - r * 0.58f, pupilY - r * 0.72f),
+                                size = Size(r * 0.56f, r * 0.56f),
                             )
-                        }
-                        // A soft upper lid when he's focused on pointing.
-                        if (f.mood == Mood.POINTING) {
-                            fillSkin(Path().apply {
-                                addRect(Rect(c.x - 100f, whiteTop - 20f, c.x + 100f, whiteTop + 20f))
-                            })
+                            drawOval(
+                                Color.White.copy(alpha = 0.85f),
+                                topLeft = Offset(pupilX + r * 0.28f, pupilY + r * 0.22f),
+                                size = Size(r * 0.24f, r * 0.24f),
+                            )
+                            // Happy cheeks push up from below as he smiles.
+                            if (f.squint > 0.02) {
+                                fillSkin(Path().apply {
+                                    addOval(Rect(c.x - 110f, c.y + 95f * open - 70f * f.squint.toFloat(), c.x + 110f, c.y + 95f * open - 70f * f.squint.toFloat() + 160f))
+                                })
+                            }
+                            // Heavy, droopy lids when he's getting sleepy.
+                            if (f.mood == Mood.SLEEPY) {
+                                val droop = 0.5 + 0.06 * sin(f.time * 1.3)
+                                fillSkin(Path().apply {
+                                    addRect(Rect(c.x - 100f, whiteTop - 10f, c.x + 100f, whiteTop - 10f + whiteH * droop.toFloat() + 10f))
+                                })
+                                val lidY = whiteTop + whiteH * droop.toFloat()
+                                drawLine(
+                                    navy.copy(alpha = 0.7f),
+                                    Offset(c.x - 92f, lidY),
+                                    Offset(c.x + 92f, lidY),
+                                    strokeWidth = 8f,
+                                    cap = StrokeCap.Round,
+                                )
+                            }
+                            // A soft upper lid when he's focused on pointing.
+                            if (f.mood == Mood.POINTING) {
+                                fillSkin(Path().apply {
+                                    addRect(Rect(c.x - 100f, whiteTop - 20f, c.x + 100f, whiteTop + 20f))
+                                })
+                            }
                         }
                     }
                 }

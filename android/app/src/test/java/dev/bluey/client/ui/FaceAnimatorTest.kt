@@ -140,4 +140,17 @@ class FaceAnimatorTest {
         val frame = settle(a, 0.0, 3.0) // way past the 2.5 s liveness window
         assertEquals(Mood.LISTENING, frame.mood)
     }
+
+    @Test
+    fun `identical 1 Hz resting heartbeats keep him resting past the liveness window`() {
+        val a = animator()
+        val resting = FaceState.create(gazeX = 0.0, gazeY = -0.618, mood = Mood.RESTING, talk = 0.0)
+        var t = 0.0
+        for (sec in 0 until 20) {
+            a.receive(resting.copy(), t) // identical value every 1 s, like the PC heartbeat
+            val frame = settle(a, t, t + 1.0)
+            assertEquals("woke up at second $sec", Mood.RESTING, frame.mood)
+            t += 1.0
+        }
+    }
 }
