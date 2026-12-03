@@ -799,3 +799,33 @@ eye-tracking, and mouse-stillness sleep):
    Windows' 15.6 ms timer tick.
 
 Unified release version: **v0.4.3** (Windows `0.4.3`, Android `0.4.3` / `versionCode 11`).
+
+## v0.4.4 — M3.2: flights, comet & string trails, effects, and label bubbles
+
+Ported the M3.2 motion-polish slice from `Mac/Sources/GooglyMac/CursorOverlay.swift`
+into pure testable math (`GooglyRealtime/CursorEffects.cs`) and thin WPF overlay
+layers (`GooglyWindows/OverlayWindow.cs`), plus `BLUEY_DEMO_*` showcase hooks:
+
+- **Comet trail (`CometTrail`):** 0.2 s body-center ribbon above `260 pt/s`, width
+  `0.42·size·(i/n)^1.3`, opacity `(speed − 260) / 900 · 0.26 · opacity`, plus 50 ms
+  twinkles above `900 pt/s`.
+- **Balloon string (`CursorString`):** quadratic Bézier curve anchored below the
+  phone (`(bounds.Width * phonePosition, bounds.Height + 4)`), damped spring mid
+  (`k = 22`, damping `0.55`), slack `max(0, 160 − d · 0.12)`, gentle `sin(1.3t)·6`
+  sway, clean reset when hidden or switched off.
+- **Transient effects (`EffectTimeline` & `EffectCurves`):** soft landing rings on
+  `OnLand`, launch/dock puffs (`ring r26 + 3 rising stars`) on `OnLaunch`, click bursts
+  (`ring r38` — `Berry3` for right-click — plus 6 radial spinning 4-point stars), and
+  floating white-outlined `Fredoka` typed letters rising smoothly above the tip.
+- **Label bubbles & Windows key formatting (`KeyLabel`):** dark `Ink @ 0.92` pill with
+  `Berry2` border and `Fredoka 19 pt` text, spring pop (`k = 100, damping = 0.55`),
+  flipping left of the tip near the right edge, formatted via `KeyLabel.Format`
+  (`cmd/meta/super → Ctrl`, `↩`, arrows, etc.).
+- **Demo & capture hooks (`App.xaml.cs`):** `BLUEY_DEMO_BUBBLE=top|middle|home|tour`,
+  `BLUEY_DEMO_TEXT`, `BLUEY_DEMO_TRAIL=comet|string`, `BLUEY_DEMO_AT`, and
+  `BLUEY_DEMO_OUT=<path.png>`.
+
+Tests after edits: `61/61` protocol fixtures, `174/174` .NET tests (8 new
+`CursorEffectsTests`), `155/155` Android unit tests, and visual WPF snapshot
+verification (`m32_comet_flight.png`, `m32_string_effects.png`). Pending user
+hardware sign-off (`BLUEY_DEMO_BUBBLE=tour`) before M3.3.

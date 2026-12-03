@@ -121,19 +121,109 @@ public partial class App : Application
             SyncTrayOverlaySettings();
         });
         _overlay.Show();
+        var demoOut = Environment.GetEnvironmentVariable("BLUEY_DEMO_OUT");
+        RunDemoIfAsked(demoOut);
 
-        // The original asks for an API key on first launch, half a second in.
-        if (_keys.Get("gemini") is null)
+        // The original asks for an API key on first launch, half a second in (skipped in screenshot demo runs).
+        if (string.IsNullOrEmpty(demoOut) && _keys.Get("gemini") is null)
         {
-            var prompt = new System.Windows.Threading.DispatcherTimer
-                { Interval = TimeSpan.FromSeconds(0.5) };
-            prompt.Tick += (_, _) =>
+            ScheduleOnce(0.5, () =>
             {
-                prompt.Stop();
                 if (_keys.Get("gemini") is null) EditKeys();
-            };
-            prompt.Start();
+            });
         }
+    }
+
+    private void RunDemoIfAsked(string? demoOut)
+    {
+        var mode = Environment.GetEnvironmentVariable("BLUEY_DEMO_BUBBLE");
+        if (string.IsNullOrWhiteSpace(mode) && string.IsNullOrWhiteSpace(demoOut)) return;
+
+        var width = SystemParameters.PrimaryScreenWidth;
+        var height = SystemParameters.PrimaryScreenHeight;
+        var trailEnv = Environment.GetEnvironmentVariable("BLUEY_DEMO_TRAIL");
+        if (!string.IsNullOrWhiteSpace(trailEnv)) _overlay.TrailOverride = trailEnv;
+
+        Rect? demoTarget = null;
+        if (!string.IsNullOrWhiteSpace(mode))
+        {
+            var normalized = mode.Trim().ToLowerInvariant();
+            if (normalized == "tour")
+            {
+                ScheduleOnce(0.3, () =>
+                {
+                    _overlay.TrailOverride = string.IsNullOrWhiteSpace(trailEnv) ? "comet" : trailEnv;
+                    _overlay.Engine.SetMode(CursorMode.Pinned(width * 0.28, height * 0.35));
+                });
+                ScheduleOnce(1.5, () =>
+                {
+                    _overlay.ClickEffect(_overlay.Engine.Tip, right: false);
+                    _overlay.Bubble(KeyLabel.Format(Environment.GetEnvironmentVariable("BLUEY_DEMO_TEXT") ?? "ctrl+t"), life: 1.6);
+                });
+                ScheduleOnce(2.3, () => _overlay.TypedEffect("Bluey"));
+                ScheduleOnce(3.2, () =>
+                {
+                    _overlay.TrailOverride = "string";
+                    _overlay.Engine.SetMode(CursorMode.Pinned(width * 0.72, height * 0.52));
+                });
+                ScheduleOnce(4.4, () =>
+                {
+                    _overlay.ClickEffect(_overlay.Engine.Tip, right: true);
+                    _overlay.Bubble(KeyLabel.Format("ctrl+shift+p"), life: 1.4);
+                });
+                ScheduleOnce(5.8, () =>
+                {
+                    _overlay.GoHome();
+                });
+                ScheduleOnce(7.4, () =>
+                {
+                    _overlay.TrailOverride = null;
+                });
+            }
+            else
+            {
+                var y = normalized == "top" ? 40 : height * 0.55;
+                var thing = new Rect(width * 0.3, y, 90, 22);
+                demoTarget = thing;
+                var label = Environment.GetEnvironmentVariable("BLUEY_DEMO_TEXT") ?? "Ctrl+T";
+                ScheduleOnce(0.35, () =>
+                {
+                    if (normalized != "home")
+                        _overlay.Engine.SetMode(CursorMode.Pinned(thing.Left + thing.Width / 2, thing.Bottom + 3));
+                    _overlay.Bubble(label, life: 2.0);
+                });
+                ScheduleOnce(1.15, () =>
+                {
+                    _overlay.ClickEffect(_overlay.Engine.Tip, right: false);
+                    _overlay.TypedEffect("Hi");
+                });
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(demoOut))
+        {
+            var captureAt = double.TryParse(Environment.GetEnvironmentVariable("BLUEY_DEMO_AT"),
+                System.Globalization.CultureInfo.InvariantCulture, out var parsed) && parsed > 0
+                ? parsed
+                : 1.45;
+            ScheduleOnce(captureAt, () =>
+            {
+                try { _overlay.SaveSnapshot(demoOut, demoTarget); }
+                finally { Quit(); }
+            });
+        }
+    }
+
+    private static void ScheduleOnce(double seconds, Action action)
+    {
+        var timer = new System.Windows.Threading.DispatcherTimer
+            { Interval = TimeSpan.FromSeconds(seconds) };
+        timer.Tick += (_, _) =>
+        {
+            timer.Stop();
+            action();
+        };
+        timer.Start();
     }
 
     /// <summary>Ctrl+Alt+Space or the menu item — same as double-tapping him on the phone.</summary>
@@ -149,13 +239,7 @@ public partial class App : Application
     {
         if (!_host.Awake) return;
         _server.Broadcast(new Packet { Command = "sleep" });
-        var wake = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
-        wake.Tick += (_, _) =>
-        {
-            wake.Stop();
-            _server.Broadcast(new Packet { Command = "wake" });
-        };
-        wake.Start();
+        ScheduleOnce(1, () => _server.Broadcast(new Packet { Command = "wake" }));
     }
 
     private void EditKeys()

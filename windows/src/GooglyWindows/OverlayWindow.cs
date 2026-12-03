@@ -1,10 +1,13 @@
 using System.Diagnostics;
+using System.Globalization;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Effects;
+using System.Windows.Media.Imaging;
 using System.Windows.Shapes;
 using System.Windows.Threading;
 using GooglyProtocol;
@@ -32,10 +35,34 @@ public sealed class OverlayWindow : Window
     /// <summary>The cursor engine — the realtime host drives awake/mood/talk from M3.3 on.</summary>
     public CursorEngine Engine => _engine;
 
-    // Visual tree: root canvas → cursor container (transforms) → body host (cached art) + eye sockets.
+    // Visual tree: root canvas → string → comet trail → transient effects → cursor → label bubble.
     private readonly Canvas _root = new();
+    private readonly System.Windows.Shapes.Path _stringPath = new();
+    private readonly System.Windows.Shapes.Path _trailPath = new();
+    private readonly Canvas _effectsCanvas = new() { IsHitTestVisible = false };
     private readonly Canvas _cursor = new();
     private readonly Canvas _bodyHost = new();
+    private readonly Border _labelBorder = new();
+    private readonly TextBlock _labelText = new();
+    private readonly ScaleTransform _labelScale = new(1, 1);
+    private readonly TranslateTransform _labelPosition = new();
+    private string? _lastLabelText;
+
+    private readonly CometTrail _comet = new();
+    private readonly CursorString _string = new();
+    private readonly EffectTimeline _effects = new();
+    private readonly List<RingFrame> _ringScratch = new();
+    private readonly List<StarFrame> _starScratch = new();
+    private readonly List<GlyphFrame> _glyphScratch = new();
+    private readonly Dictionary<string, (DrawingImage Image, double Width, double Height)> _glyphCache = new();
+
+    private static readonly SolidColorBrush Berry1Brush = FrozenBrush(Palette.Berry1);
+    private static readonly SolidColorBrush Berry2Brush = FrozenBrush(Palette.Berry2);
+    private static readonly SolidColorBrush Berry3Brush = FrozenBrush(Palette.Berry3);
+    private static readonly SolidColorBrush Berry4Brush = FrozenBrush(Palette.Berry4);
+    private static readonly Pen GlyphStrokePen = FrozenPen(Brushes.White, 3.5);
+    private static readonly StreamGeometry UnitStarGeometry = BuildUnitStarGeometry();
+
     private readonly List<Canvas> _sockets = new();
     private readonly List<Ellipse> _pupils = new();
     private RotateTransform _cursorRotate = new(0);
@@ -43,6 +70,9 @@ public sealed class OverlayWindow : Window
     private TranslateTransform _cursorPosition = new(-1000, -1000);
     private readonly List<ScaleTransform> _socketScales = new();
     private readonly List<TranslateTransform> _pupilOffsets = new();
+
+    /// <summary>Optional transient trail mode override (used by demo choreography without touching saved settings).</summary>
+    public string? TrailOverride { get; set; }
 
     private (double side, bool glow, double dpi)? _builtArt;
 
@@ -89,6 +119,23 @@ public sealed class OverlayWindow : Window
 
         Content = _root;
 
+        _stringPath.IsHitTestVisible = false;
+        _stringPath.Fill = null;
+        _stringPath.Stroke = new SolidColorBrush(Color.FromArgb(0xB3, Palette.Berry1.R, Palette.Berry1.G, Palette.Berry1.B));
+        _stringPath.Stroke.Freeze();
+        _stringPath.StrokeThickness = 2.5;
+        _stringPath.StrokeStartLineCap = PenLineCap.Round;
+        _stringPath.StrokeEndLineCap = PenLineCap.Round;
+        _stringPath.Visibility = Visibility.Collapsed;
+        _root.Children.Add(_stringPath);
+
+        _trailPath.IsHitTestVisible = false;
+        _trailPath.Fill = Berry2Brush;
+        _trailPath.Visibility = Visibility.Collapsed;
+        _root.Children.Add(_trailPath);
+
+        _root.Children.Add(_effectsCanvas);
+
         _cursor.RenderTransform = new TransformGroup
         {
             Children =
@@ -100,8 +147,102 @@ public sealed class OverlayWindow : Window
         };
         _root.Children.Add(_cursor);
 
-        _engine.OnLand += point => { }; // soft-land effects arrive in M3.2
-        _engine.OnLaunch += point => { }; // puffs arrive in M3.2
+        _labelText.FontFamily = Fonts.Display;
+        _labelText.FontSize = 19;
+        _labelText.Foreground = Brushes.White;
+        _labelText.TextAlignment = TextAlignment.Center;
+
+        _labelBorder.IsHitTestVisible = false;
+        _labelBorder.Background = new SolidColorBrush(Color.FromArgb(0xEB, Palette.Ink.R, Palette.Ink.G, Palette.Ink.B));
+        _labelBorder.Background.Freeze();
+        _labelBorder.BorderBrush = new SolidColorBrush(Color.FromArgb(0xE6, Palette.Berry2.R, Palette.Berry2.G, Palette.Berry2.B));
+        _labelBorder.BorderBrush.Freeze();
+        _labelBorder.BorderThickness = new Thickness(2);
+        _labelBorder.CornerRadius = new CornerRadius(14);
+        _labelBorder.Padding = new Thickness(14, 7, 14, 7);
+        _labelBorder.Child = _labelText;
+        _labelBorder.RenderTransformOrigin = new Point(0.5, 0.5);
+        _labelBorder.RenderTransform = new TransformGroup { Children = { _labelScale, _labelPosition } };
+        _labelBorder.Visibility = Visibility.Collapsed;
+        _root.Children.Add(_labelBorder);
+
+        _engine.OnLand += point =>
+        {
+            _engine.Press(0.05, CurrentNow);
+            _effects.SoftLand(point, CurrentNow);
+            _root.InvalidateVisual();
+        };
+        _engine.OnLaunch += point =>
+        {
+            _effects.Puff(point, _settings.ShowCursor, CurrentNow);
+            _root.InvalidateVisual();
+        };
+    }
+
+    private double CurrentNow => _clock.Elapsed.TotalSeconds;
+
+    /// <summary>Parks the cursor at its idle home (tucked when following mouse, else docked).</summary>
+    public void GoHome() => _engine.SetMode(_settings.FollowMouse ? CursorMode.Following : CursorMode.Docked);
+
+    /// <summary>Triggers the click burst effect (Berry3 ring for right-click + 6 spinning stars).</summary>
+    public void ClickEffect(Pt point, bool right = false)
+    {
+        var now = CurrentNow;
+        _engine.Press(0.14, now);
+        _effects.ClickBurst(point, right, now);
+        _root.InvalidateVisual();
+    }
+
+    /// <summary>Spawns floating outlined letters rising from the cursor while typing.</summary>
+    public void TypedEffect(string text)
+    {
+        var now = CurrentNow;
+        if (!_settings.ShowCursor || _engine.Opacity <= 0.1 || string.IsNullOrEmpty(text)) return;
+        _engine.Press(0.035, now);
+        _effects.Typed(text, _engine.Tip, _engine.Size, _engine.Opacity, _settings.ShowCursor, now);
+        _root.InvalidateVisual();
+    }
+
+    /// <summary>Pops a key/action label pill beside the cursor (replacing any previous label).</summary>
+    public void Bubble(string text, double life = 1.4)
+    {
+        _effects.ShowBubble(text, _settings.ShowCursor, CurrentNow, life);
+        _root.InvalidateVisual();
+    }
+
+    /// <summary>Captures the overlay onto a dark-grey background (+ optional target box) for automated/demo review.</summary>
+    public void SaveSnapshot(string path, Rect? demoTarget = null)
+    {
+        var width = Math.Max(1, (int)Math.Round(_root.ActualWidth > 0 ? _root.ActualWidth : Width));
+        var height = Math.Max(1, (int)Math.Round(_root.ActualHeight > 0 ? _root.ActualHeight : Height));
+        if (width <= 1 || height <= 1) return;
+
+        var fullRect = new Rect(0, 0, width, height);
+        var visual = new DrawingVisual();
+        using (var dc = visual.RenderOpen())
+        {
+            dc.DrawRectangle(new SolidColorBrush(Color.FromRgb(0x1F, 0x1F, 0x1F)), null, fullRect);
+            if (demoTarget is { } rect)
+                dc.DrawRectangle(new SolidColorBrush(Color.FromRgb(0x80, 0x80, 0x80)), null, rect);
+            var brush = new VisualBrush(_root)
+            {
+                Viewbox = fullRect,
+                ViewboxUnits = BrushMappingMode.Absolute,
+                Viewport = fullRect,
+                ViewportUnits = BrushMappingMode.Absolute,
+                Stretch = Stretch.None,
+            };
+            dc.DrawRectangle(brush, null, fullRect);
+        }
+
+        var bitmap = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
+        bitmap.Render(visual);
+        var dir = System.IO.Path.GetDirectoryName(path);
+        if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+        var encoder = new PngBitmapEncoder();
+        encoder.Frames.Add(BitmapFrame.Create(bitmap));
+        using var fs = File.Create(path);
+        encoder.Save(fs);
     }
 
     /// <summary>Applies every setting the overlay consumes; safe to call any time.</summary>
@@ -228,7 +369,8 @@ public sealed class OverlayWindow : Window
         var mouse = _lastMouse ?? new Pt(bounds.Width / 2, bounds.Height / 2);
 
         _engine.Step(dt, now, mouse, bounds);
-        Render(now, dt);
+        _effects.Step(now, dt);
+        Render(now, dt, bounds);
 
         // The face goes to the phone at the proven ~30 Hz cadence (the original sends
         // every display-link frame; PhoneServer's write thread coalesces either way).
@@ -413,10 +555,9 @@ public sealed class OverlayWindow : Window
 
     // MARK: Frame
 
-    /// <summary>The per-frame render: transforms and opacity only — the port of
-    /// <c>CursorView.render</c> minus trails/effects/bubbles (M3.2) and the speech
-    /// cloud (M3.3).</summary>
-    private void Render(double now, double dt)
+    /// <summary>The per-frame render: cursor transforms, comet/string trails, transient effects,
+    /// and label bubbles — the port of <c>CursorView.render</c> minus the speech cloud (M3.3).</summary>
+    private void Render(double now, double dt, Sz bounds)
     {
         RebuildArt();
 
@@ -454,5 +595,210 @@ public sealed class OverlayWindow : Window
             _pupilOffsets[i].Y = _look.Y * 3.4 * k;
             _socketScales[i].ScaleY = blinking ? 0.12 : 1;
         }
+
+        var visible = _settings.ShowCursor;
+        var trailMode = TrailOverride ?? _settings.Trail;
+        RenderTrail(now, speed, visible, trailMode);
+        RenderString(now, dt, bounds, visible, trailMode);
+        RenderEffectsAndBubble(now, bounds);
+    }
+
+    private void RenderTrail(double now, double speed, bool visible, string trailMode)
+    {
+        var center = _engine.BodyCenter;
+        var frame = _comet.Update(center, now, speed, _engine.Size, _engine.Opacity, visible, trailMode);
+        if (frame.Vertices.Length == 0)
+        {
+            _trailPath.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        var geometry = new StreamGeometry();
+        using (var ctx = geometry.Open())
+        {
+            ctx.BeginFigure(new Point(frame.Vertices[0].X, frame.Vertices[0].Y), isFilled: true, isClosed: true);
+            for (var i = 1; i < frame.Vertices.Length; i++)
+                ctx.LineTo(new Point(frame.Vertices[i].X, frame.Vertices[i].Y), isStroked: false, isSmoothJoin: false);
+        }
+        geometry.Freeze();
+        _trailPath.Data = geometry;
+        _trailPath.Opacity = frame.Opacity;
+        _trailPath.Visibility = Visibility.Visible;
+
+        if (frame.SpawnTwinkle)
+            _effects.Twinkle(center, now);
+    }
+
+    private void RenderString(double now, double dt, Sz bounds, bool visible, string trailMode)
+    {
+        var curve = _string.Update(_engine.BodyCenter, bounds, _settings.PhonePosition, now, dt, _engine.Opacity, visible, trailMode);
+        if (curve is not { } s)
+        {
+            _stringPath.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        var geometry = new StreamGeometry();
+        using (var ctx = geometry.Open())
+        {
+            ctx.BeginFigure(new Point(s.From.X, s.From.Y), isFilled: false, isClosed: false);
+            ctx.QuadraticBezierTo(new Point(s.Control.X, s.Control.Y), new Point(s.To.X, s.To.Y), isStroked: true, isSmoothJoin: true);
+        }
+        geometry.Freeze();
+        _stringPath.Data = geometry;
+        _stringPath.Opacity = s.Opacity;
+        _stringPath.Visibility = Visibility.Visible;
+    }
+
+    private void RenderEffectsAndBubble(double now, Sz bounds)
+    {
+        if (!_effects.HasActive)
+        {
+            if (_effectsCanvas.Children.Count > 0) _effectsCanvas.Children.Clear();
+            if (_labelBorder.Visibility != Visibility.Collapsed) _labelBorder.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        _effects.Evaluate(now, _ringScratch, _starScratch, _glyphScratch, out var bubble);
+        _effectsCanvas.Children.Clear();
+
+        foreach (var r in _ringScratch)
+        {
+            var ellipse = new Ellipse
+            {
+                Width = r.Radius * 2,
+                Height = r.Radius * 2,
+                Stroke = EffectBrush(r.Color),
+                StrokeThickness = 3.5,
+                Opacity = r.Opacity,
+                RenderTransformOrigin = new Point(0.5, 0.5),
+                RenderTransform = new ScaleTransform(r.Scale, r.Scale),
+            };
+            Canvas.SetLeft(ellipse, r.Center.X - r.Radius);
+            Canvas.SetTop(ellipse, r.Center.Y - r.Radius);
+            _effectsCanvas.Children.Add(ellipse);
+        }
+
+        foreach (var s in _starScratch)
+        {
+            var star = new System.Windows.Shapes.Path
+            {
+                Data = UnitStarGeometry,
+                Fill = EffectBrush(s.Color),
+                Opacity = s.Opacity,
+                RenderTransform = new TransformGroup
+                {
+                    Children =
+                    {
+                        new ScaleTransform(s.Radius * s.Scale, s.Radius * s.Scale),
+                        new RotateTransform(s.AngleRadians * 180 / Math.PI),
+                        new TranslateTransform(s.Center.X, s.Center.Y),
+                    },
+                },
+            };
+            _effectsCanvas.Children.Add(star);
+        }
+
+        foreach (var g in _glyphScratch)
+        {
+            var cached = GetOrCreateGlyphImage(g.Text);
+            var img = new Image
+            {
+                Source = cached.Image,
+                Width = cached.Width,
+                Height = cached.Height,
+                Opacity = g.Opacity,
+                RenderTransformOrigin = new Point(0.5, 0.5),
+                RenderTransform = new ScaleTransform(g.Scale, g.Scale),
+            };
+            Canvas.SetLeft(img, g.Center.X - cached.Width / 2);
+            Canvas.SetTop(img, g.Center.Y - cached.Height / 2);
+            _effectsCanvas.Children.Add(img);
+        }
+
+        if (bubble is { } b)
+        {
+            if (_lastLabelText != b.Text)
+            {
+                _lastLabelText = b.Text;
+                _labelText.Text = b.Text;
+                _labelBorder.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+            }
+            var bubbleWidth = _labelBorder.DesiredSize.Width;
+            var origin = EffectTimeline.LabelBubbleOrigin(
+                bubbleWidth, b.Age, _engine.Tip, _engine.Size, _engine.Opacity, bounds, _settings.PhonePosition);
+            _labelScale.ScaleX = b.Scale;
+            _labelScale.ScaleY = b.Scale;
+            _labelPosition.X = origin.X;
+            _labelPosition.Y = origin.Y;
+            _labelBorder.Opacity = b.Opacity;
+            _labelBorder.Visibility = Visibility.Visible;
+        }
+        else if (_labelBorder.Visibility != Visibility.Collapsed)
+        {
+            _labelBorder.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    private (DrawingImage Image, double Width, double Height) GetOrCreateGlyphImage(string ch)
+    {
+        if (_glyphCache.TryGetValue(ch, out var hit)) return hit;
+
+        var dpi = VisualTreeHelper.GetDpi(this).PixelsPerDip;
+        var typeface = new Typeface(Fonts.Display, FontStyles.Normal, FontWeights.SemiBold, FontStretches.Normal);
+        var formatted = new FormattedText(ch, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, typeface, 22, Brushes.Black, dpi);
+        var geom = formatted.BuildGeometry(new Point(0, 0));
+        geom.Freeze();
+
+        var pad = 4.0;
+        var bounds = geom.Bounds;
+        var drawing = new DrawingGroup();
+        drawing.Children.Add(new GeometryDrawing(null, GlyphStrokePen, geom));
+        drawing.Children.Add(new GeometryDrawing(Berry3Brush, null, geom));
+        drawing.Children.Add(new GeometryDrawing(Brushes.Transparent, null, new RectangleGeometry(
+            new Rect(bounds.X - pad, bounds.Y - pad, Math.Max(1, bounds.Width) + pad * 2, Math.Max(1, bounds.Height) + pad * 2))));
+        drawing.Freeze();
+
+        var image = new DrawingImage(drawing);
+        image.Freeze();
+        var entry = (image, Math.Max(28, bounds.Width + pad * 2), Math.Max(30, bounds.Height + pad * 2));
+        _glyphCache[ch] = entry;
+        return entry;
+    }
+
+    private static SolidColorBrush EffectBrush(BerryColor color) => color switch
+    {
+        BerryColor.Berry1 => Berry1Brush,
+        BerryColor.Berry2 => Berry2Brush,
+        BerryColor.Berry3 => Berry3Brush,
+        _ => Berry4Brush,
+    };
+
+    private static SolidColorBrush FrozenBrush(Color c)
+    {
+        var brush = new SolidColorBrush(c);
+        brush.Freeze();
+        return brush;
+    }
+
+    private static Pen FrozenPen(Brush brush, double thickness)
+    {
+        var pen = new Pen(brush, thickness) { LineJoin = PenLineJoin.Round, StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round };
+        pen.Freeze();
+        return pen;
+    }
+
+    private static StreamGeometry BuildUnitStarGeometry()
+    {
+        var pts = EffectCurves.StarVertices(1.0);
+        var g = new StreamGeometry();
+        using (var ctx = g.Open())
+        {
+            ctx.BeginFigure(new Point(pts[0].X, pts[0].Y), isFilled: true, isClosed: true);
+            for (var i = 1; i < pts.Length; i++)
+                ctx.LineTo(new Point(pts[i].X, pts[i].Y), isStroked: false, isSmoothJoin: false);
+        }
+        g.Freeze();
+        return g;
     }
 }
