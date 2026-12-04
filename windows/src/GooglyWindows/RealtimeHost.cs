@@ -40,6 +40,9 @@ public sealed class RealtimeHost
     private DispatcherTimer? _readingDone;
     private DispatcherTimer? _choreographyTimer;
     private double _lastReadSeconds = 6.0;
+    private bool _dismissedCurrentTurn;
+    private string? _lastShownCaption;
+    private string? _dismissedCaption;
 
     /// <summary>True while he's awake and talking with you (false = follow mode).</summary>
     public bool Awake { get; private set; }
@@ -59,6 +62,8 @@ public sealed class RealtimeHost
 
         _overlay.CaptionDismissed += () =>
         {
+            _dismissedCurrentTurn = true;
+            _dismissedCaption = _lastShownCaption;
             _readingDone?.Stop();
             _readingDone = null;
             SetSpeaking(false);
@@ -98,13 +103,39 @@ public sealed class RealtimeHost
                 var text = (packet.Text ?? "").Trim();
                 _readingDone?.Stop();
                 _readingDone = null;
-                ShowCaption(text.Length == 0 ? null : text, forSeconds: 0);
-                SetSpeaking(text.Length > 0);
+                if (text.Length == 0)
+                {
+                    // A fresh hold-to-ask cleared the bubble: lift any previous dismiss suppression.
+                    _dismissedCurrentTurn = false;
+                    _dismissedCaption = null;
+                    _lastShownCaption = null;
+                    ShowCaption(null, forSeconds: 0);
+                    SetSpeaking(false);
+                }
+                else if (!_dismissedCurrentTurn)
+                {
+                    _dismissedCaption = null;
+                    _lastShownCaption = text;
+                    ShowCaption(text, forSeconds: 0);
+                    SetSpeaking(true);
+                }
                 break;
 
             case "captionDone":
-                var done = packet.Text ?? "";
-                if (done.Length > 0) ShowCaption(done, forSeconds: 0);
+                var done = (packet.Text ?? "").Trim();
+                if (_dismissedCurrentTurn ||
+                    (_dismissedCaption is not null && string.Equals(done, _dismissedCaption, StringComparison.Ordinal)))
+                {
+                    // Stay closed if the user already dismissed this reply mid-stream or before a duplicate captionDone.
+                    _dismissedCurrentTurn = false;
+                    SetSpeaking(false);
+                    break;
+                }
+                if (done.Length > 0)
+                {
+                    _lastShownCaption = done;
+                    ShowCaption(done, forSeconds: 0);
+                }
                 _lastReadSeconds = CaptionGeometry.ReadTimeSeconds(done);
                 RearmReadingTimer();
                 break;
@@ -161,6 +192,9 @@ public sealed class RealtimeHost
         _overlay.Engine.GazeOverride = null;
         if (!on)
         {
+            _dismissedCurrentTurn = false;
+            _dismissedCaption = null;
+            _lastShownCaption = null;
             _readingDone?.Stop();
             _readingDone = null;
             StopChoreography();

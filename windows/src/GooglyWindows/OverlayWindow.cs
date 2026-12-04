@@ -61,6 +61,11 @@ public sealed class OverlayWindow : Window
     private Sz _speechSize;
     private SpeechPlacement? _lastSpeechPlacement;
     private double _lastMeasuredScreenWidth;
+    private bool _draggingSpeech;
+    private bool _speechDragMoved;
+    private Point _speechDragStartDip;
+    private Pt _speechDragStartOffset;
+    private Pt _speechDragOffset;
 
     private const int WmNcHitTest = 0x0084;
     private static readonly IntPtr HtTransparent = new(-1);
@@ -288,7 +293,45 @@ public sealed class OverlayWindow : Window
         _speechCloudPath.MouseLeftButtonDown += (_, e) =>
         {
             e.Handled = true;
-            DismissCaption();
+            _draggingSpeech = true;
+            _speechDragMoved = false;
+            _speechDragStartDip = e.GetPosition(_root);
+            _speechDragStartOffset = _speechDragOffset;
+            _speechCloudPath.CaptureMouse();
+        };
+        _speechCloudPath.MouseMove += (_, e) =>
+        {
+            if (!_draggingSpeech) return;
+            var nowPos = e.GetPosition(_root);
+            var dx = nowPos.X - _speechDragStartDip.X;
+            var dy = nowPos.Y - _speechDragStartDip.Y;
+            if (!_speechDragMoved && (Math.Abs(dx) > 4 || Math.Abs(dy) > 4))
+            {
+                _speechDragMoved = true;
+                _speechCloudPath.Cursor = Cursors.SizeAll;
+            }
+            if (_speechDragMoved)
+            {
+                _speechDragOffset = new Pt(_speechDragStartOffset.X + dx, _speechDragStartOffset.Y + dy);
+                _root.InvalidateVisual();
+            }
+        };
+        _speechCloudPath.MouseLeftButtonUp += (_, e) =>
+        {
+            if (!_draggingSpeech) return;
+            e.Handled = true;
+            var wasDrag = _speechDragMoved;
+            _draggingSpeech = false;
+            _speechDragMoved = false;
+            _speechCloudPath.Cursor = Cursors.Hand;
+            if (_speechCloudPath.IsMouseCaptured) _speechCloudPath.ReleaseMouseCapture();
+            if (!wasDrag) DismissCaption();
+        };
+        _speechCloudPath.LostMouseCapture += (_, _) =>
+        {
+            _draggingSpeech = false;
+            _speechDragMoved = false;
+            _speechCloudPath.Cursor = Cursors.Hand;
         };
 
         _speechText.FontFamily = Fonts.Display;
@@ -337,14 +380,19 @@ public sealed class OverlayWindow : Window
             return;
         }
 
+        var wasEmpty = _captionText is null;
         _captionText = trimmed;
         if (trimmed is null)
         {
+            _draggingSpeech = false;
+            _speechDragMoved = false;
+            _speechDragOffset = default;
             _speechAnim.Hide(CurrentNow);
             _root.InvalidateVisual();
             return;
         }
 
+        if (wasEmpty) _speechDragOffset = default;
         MeasureSpeechText(trimmed, bounds);
         _speechAnim.Show(CurrentNow);
         _root.InvalidateVisual();
@@ -494,6 +542,7 @@ public sealed class OverlayWindow : Window
     private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
         if (msg != WmNcHitTest) return IntPtr.Zero;
+        if (_draggingSpeech) return IntPtr.Zero;
         if (_speechHolder.Visibility != Visibility.Visible || _speechHolder.Opacity <= 0.01)
         {
             handled = true;
@@ -869,12 +918,21 @@ public sealed class OverlayWindow : Window
         _speechHolder.Opacity = state.Opacity;
         _speechHolder.Visibility = Visibility.Visible;
 
+        var originX = Math.Clamp(
+            placement.Origin.X + _speechDragOffset.X,
+            SpeechCloudLayout.Margin,
+            Math.Max(SpeechCloudLayout.Margin, bounds.Width - placement.Width - SpeechCloudLayout.Margin));
+        var originY = Math.Clamp(
+            placement.Origin.Y + _speechDragOffset.Y,
+            SpeechCloudLayout.Margin,
+            Math.Max(SpeechCloudLayout.Margin, bounds.Height - placement.Height - SpeechCloudLayout.Margin));
+
         _speechScale.CenterX = placement.Width / 2;
         _speechScale.CenterY = placement.Height / 2;
         _speechScale.ScaleX = state.Scale;
         _speechScale.ScaleY = state.Scale;
-        _speechPosition.X = placement.Origin.X;
-        _speechPosition.Y = placement.Origin.Y;
+        _speechPosition.X = originX;
+        _speechPosition.Y = originY;
 
         Canvas.SetLeft(_speechClose, placement.Width - 15);
         Canvas.SetTop(_speechClose, -7);

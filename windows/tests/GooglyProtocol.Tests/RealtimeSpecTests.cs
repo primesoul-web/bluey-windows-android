@@ -53,6 +53,7 @@ public class RealtimeSpecTests
         // Verbatim from RealtimeHost.swift except D10: "an iPhone" → "a phone".
         Assert.StartsWith("You are a small blueberry with big googly eyes who lives on a phone", RealtimeSpec.DefaultPersonality);
         Assert.Contains("under fifteen words", RealtimeSpec.DefaultPersonality);
+        Assert.Contains("Always reply strictly in English", RealtimeSpec.DefaultPersonality);
         Assert.DoesNotContain("iPhone", RealtimeSpec.DefaultPersonality);
         Assert.DoesNotContain("Mac", RealtimeSpec.DefaultPersonality);
     }

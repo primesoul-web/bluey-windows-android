@@ -5,7 +5,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.concurrent.ConcurrentLinkedQueue
-import kotlin.math.abs
 import kotlin.math.sqrt
 
 /**
@@ -101,11 +100,13 @@ class LiveVoice(
     /** The locked session is live: nothing but the setup goes on the wire before this. */
     private var sessionReady = false
     private val pendingSends = mutableListOf<String>()
-    private val pendingChunkSpeech = ConcurrentLinkedQueue<Boolean>()
+    private val pendingChunkRms = ConcurrentLinkedQueue<Double>()
     private val heldAudioQueue = ArrayDeque<String>()
     private var pcmMode = mic.supportsPcmEnergy
     private var heldChunkCount = 0
     private var heldSpeechDetected = false
+    private var ambientRms = SpeechDetector.INITIAL_AMBIENT_RMS
+    private var holdMaxRms = 0.0
     private var activityOpen = false
     var onLog: ((String) -> Unit)? = null
 
@@ -167,7 +168,7 @@ class LiveVoice(
     init {
         mic.onChunk = { samples, count ->
             recorder.append(samples, count)
-            pendingChunkSpeech.add(SpeechDetector.hasSpeech(samples, count))
+            pendingChunkRms.add(SpeechDetector.chunkRms(samples, count))
         }
         mic.onAudioBase64 { base64 ->
             scope.launch { onMicAudio(base64) }
@@ -327,11 +328,13 @@ class LiveVoice(
         transport = null
         sessionReady = false
         pendingSends.clear()
-        pendingChunkSpeech.clear()
+        pendingChunkRms.clear()
         heldAudioQueue.clear()
         pcmMode = mic.supportsPcmEnergy
         heldChunkCount = 0
         heldSpeechDetected = false
+        ambientRms = SpeechDetector.INITIAL_AMBIENT_RMS
+        holdMaxRms = 0.0
         activityOpen = false
         stopAudio()
         transcript = ""
@@ -368,6 +371,7 @@ class LiveVoice(
         askWhenReady = false
         heldChunkCount = 0
         heldSpeechDetected = false
+        holdMaxRms = 0.0
         heldAudioQueue.clear()
         replyCanceled = false // a new question is coming; deltas are welcome again
         onCaption?.invoke("", false) // clears his last bubble
@@ -402,7 +406,7 @@ class LiveVoice(
     private fun isSilentHold(): Boolean = heldChunkCount > 0 && !heldSpeechDetected
 
     private fun skipSilentHold() {
-        onLog?.invoke("silent hold skipped ($heldChunkCount chunks, no speech)")
+        onLog?.invoke("silent hold skipped (chunks=$heldChunkCount maxRms=${holdMaxRms.toInt()} ambient=${ambientRms.toInt()} thresh=${SpeechDetector.threshold(ambientRms).toInt()})")
         askWhenReady = false
         heldAudioQueue.clear()
         heldChunkCount = 0
@@ -457,14 +461,29 @@ class LiveVoice(
     }
 
     private fun onMicAudio(base64: String) {
-        val speech = pendingChunkSpeech.poll()
-        if (speech != null) pcmMode = true
-        val isSpeech = speech ?: true
+        val rms = pendingChunkRms.poll()
+        if (rms != null) pcmMode = true
+        val isSpeech = if (rms != null) {
+            if (!holding && !askWhenReady) {
+                ambientRms = SpeechDetector.updateAmbient(ambientRms, rms)
+            }
+            SpeechDetector.isSpeechRms(rms, ambientRms)
+        } else {
+            true
+        }
         if (!wantAwake) return
 
         if (holding || askWhenReady) {
-            if (speech != null) heldChunkCount++
-            if (isSpeech) heldSpeechDetected = true
+            if (rms != null) {
+                heldChunkCount++
+                if (rms > holdMaxRms) holdMaxRms = rms
+            }
+            if (isSpeech) {
+                if (!heldSpeechDetected && rms != null) {
+                    onLog?.invoke("speech detected (rms=${rms.toInt()} ambient=${ambientRms.toInt()} thresh=${SpeechDetector.threshold(ambientRms).toInt()})")
+                }
+                heldSpeechDetected = true
+            }
 
             if (!sessionReady) {
                 if (holding) queueHeldAudio(base64)
@@ -939,24 +958,35 @@ class LiveVoice(
 }
 
 /**
- * Simple energy detector on 16 kHz PCM16 mic chunks so an accidental/empty hold
- * (room silence only) doesn't trigger a hallucinated response in another language.
+ * Adaptive RMS energy detector on 16 kHz PCM16 mic chunks so an accidental/empty hold
+ * (room noise/AGC only) doesn't trigger a hallucinated response in another language.
  */
 object SpeechDetector {
-    const val MIN_RMS = 90.0
-    const val MIN_PEAK = 350
+    const val MIN_RMS = 380.0
+    const val INITIAL_AMBIENT_RMS = 150.0
+    const val MAX_AMBIENT_RMS = 600.0
+    const val AMBIENT_MULTIPLIER = 2.4
 
-    fun hasSpeech(samples: ShortArray, count: Int): Boolean {
-        if (count <= 0) return false
+    fun chunkRms(samples: ShortArray, count: Int): Double {
+        if (count <= 0) return 0.0
         var sumSq = 0.0
-        var peak = 0
         for (i in 0 until count) {
-            val s = samples[i].toInt()
-            val a = abs(s)
-            if (a > peak) peak = a
-            sumSq += s.toDouble() * s.toDouble()
+            val s = samples[i].toDouble()
+            sumSq += s * s
         }
-        val rms = sqrt(sumSq / count)
-        return rms >= MIN_RMS || peak >= MIN_PEAK
+        return sqrt(sumSq / count)
     }
+
+    fun updateAmbient(current: Double, sampleRms: Double): Double =
+        if (sampleRms < current) current * 0.85 + sampleRms * 0.15
+        else (current * 0.96 + sampleRms * 0.04).coerceAtMost(MAX_AMBIENT_RMS)
+
+    fun threshold(ambientRms: Double = INITIAL_AMBIENT_RMS): Double =
+        maxOf(MIN_RMS, ambientRms * AMBIENT_MULTIPLIER)
+
+    fun isSpeechRms(rms: Double, ambientRms: Double = INITIAL_AMBIENT_RMS): Boolean =
+        rms >= threshold(ambientRms)
+
+    fun hasSpeech(samples: ShortArray, count: Int, ambientRms: Double = INITIAL_AMBIENT_RMS): Boolean =
+        isSpeechRms(chunkRms(samples, count), ambientRms)
 }

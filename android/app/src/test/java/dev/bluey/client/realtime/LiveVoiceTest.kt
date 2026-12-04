@@ -1063,12 +1063,47 @@ class LiveVoiceTest {
     }
 
     @Test
-    fun `SpeechDetector rejects room noise and accepts speech levels`() {
+    fun `SpeechDetector rejects room noise and adapts to steady ambient noise`() {
         val silence = ShortArray(2400) { 0 }
-        val roomNoise = ShortArray(2400) { 80 }
-        val quietSpeech = ShortArray(2400) { if (it % 2 == 0) 400 else -400 }
+        val roomNoise = ShortArray(2400) { 200 }
+        val quietSpeech = ShortArray(2400) { if (it % 2 == 0) 450 else -450 }
         assertFalse(SpeechDetector.hasSpeech(silence, silence.size))
         assertFalse(SpeechDetector.hasSpeech(roomNoise, roomNoise.size))
         assertTrue(SpeechDetector.hasSpeech(quietSpeech, quietSpeech.size))
+
+        // Higher steady ambient floor (~260) raises the speech gate above 600.
+        assertFalse(SpeechDetector.hasSpeech(quietSpeech, quietSpeech.size, ambientRms = 260.0))
+        val clearVoice = ShortArray(2400) { 900 }
+        assertTrue(SpeechDetector.hasSpeech(clearVoice, clearVoice.size, ambientRms = 260.0))
+    }
+
+    @Test
+    fun `steady noisy room adapts ambient threshold while listening so fan noise does not trigger a turn`() = runTest {
+        mic = FakeMic(supportsPcmEnergy = true)
+        val live = build()
+        live.wake()
+        transport.ready()
+
+        // Feed steady ~260 RMS ambient room noise while Listening so ambientRms adapts upward.
+        val fanNoise = ShortArray(2400) { 260 }
+        repeat(40) {
+            mic.onChunk?.invoke(fanNoise, fanNoise.size)
+            mic.speak("BG_$it")
+        }
+        pump()
+        transport.sent.clear()
+
+        // Hold during slightly higher room/handling noise (~420): stays below adapted 2.4x threshold.
+        val bumpNoise = ShortArray(2400) { 420 }
+        live.beginAsk()
+        mic.onChunk?.invoke(bumpNoise, bumpNoise.size)
+        mic.speak("NOISE")
+        pump()
+        live.endAsk()
+        pump()
+
+        assertEquals(0, transport.sentText("activityStart").size)
+        assertEquals(0, transport.sentText("activityEnd").size)
+        assertEquals(LiveVoice.State.Listening, live.state)
     }
 }

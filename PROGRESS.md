@@ -874,3 +874,13 @@ Fixed two live-voice issues observed in `%APPDATA%\Googly\log.txt` during the M3
   - Added an explicit English + silence-fallback instruction to `RealtimeSpec.ToolGuide`.
 
 Tests after edits: `61/61` protocol fixtures, `183/183` .NET tests, `159/159` Android unit tests (4 new `LiveVoiceTest` cases).
+
+## v0.4.7 — single-click/✕ dismiss suppression, draggable cloud & adaptive silence gate
+
+Follow-up fixes from hardware verification of `v0.4.6`:
+
+- **Speech bubble re-appearing after `✕` (`RealtimeHost.cs`):** clicking `✕` (or clicking the cloud) now marks `_dismissedCurrentTurn` and remembers `_dismissedCaption`, suppressing remaining streaming `caption` deltas and duplicate `captionDone` packets for that reply until the next turn (`caption ""` or different caption text).
+- **Draggable speech cloud (`OverlayWindow.cs`):** clicking the cloud now distinguishes a click (`<= 4 pt` move -> dismiss on `MouseLeftButtonUp`) from a drag (`> 4 pt` move -> drags smoothly anywhere within screen bounds), resetting the drag offset when the next reply appears. (Clicking the screen outside the cloud/✕ intentionally remains `HTTRANSPARENT` click-through.)
+- **Adaptive silence gate (`LiveVoice.kt`, `RealtimeSpec.cs`):** replaced the `MIN_PEAK` click check with pure adaptive chunk RMS tracking (`INITIAL_AMBIENT_RMS = 150.0`, `MIN_RMS = 380.0`, `2.4×` ambient multiplier) and logged `rms`/`ambient` diagnostics in `BlueyLive`, plus added `"Always reply strictly in English..."` directly to `DefaultPersonality`.
+
+Tests after edits: `61/61` protocol fixtures, `183/183` .NET tests, `160/160` Android unit tests.
