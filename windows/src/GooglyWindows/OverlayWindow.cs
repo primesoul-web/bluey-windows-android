@@ -178,8 +178,10 @@ public sealed class OverlayWindow : Window
         _trailPath.Visibility = Visibility.Collapsed;
         _root.Children.Add(_trailPath);
 
+        _effectsCanvas.IsHitTestVisible = false;
         _root.Children.Add(_effectsCanvas);
 
+        _cursor.IsHitTestVisible = false;
         _cursor.RenderTransform = new TransformGroup
         {
             Children =
@@ -313,6 +315,18 @@ public sealed class OverlayWindow : Window
             if (_speechDragMoved)
             {
                 _speechDragOffset = new Pt(_speechDragStartOffset.X + dx, _speechDragStartOffset.Y + dy);
+                if (_lastSpeechPlacement is { } last)
+                {
+                    var bounds = ScreenBounds;
+                    _speechPosition.X = Math.Clamp(
+                        last.Origin.X + _speechDragOffset.X,
+                        SpeechCloudLayout.Margin,
+                        Math.Max(SpeechCloudLayout.Margin, bounds.Width - last.Width - SpeechCloudLayout.Margin));
+                    _speechPosition.Y = Math.Clamp(
+                        last.Origin.Y + _speechDragOffset.Y,
+                        SpeechCloudLayout.Margin,
+                        Math.Max(SpeechCloudLayout.Margin, bounds.Height - last.Height - SpeechCloudLayout.Margin));
+                }
                 _root.InvalidateVisual();
             }
         };
@@ -569,7 +583,10 @@ public sealed class OverlayWindow : Window
 
     private bool IsSpeechHit(Point point)
     {
-        var visual = VisualTreeHelper.HitTest(this, point)?.VisualHit;
+        // Use InputHitTest instead of VisualTreeHelper.HitTest so elements with
+        // IsHitTestVisible = false (like _speechText sitting over _speechCloudPath)
+        // are skipped cleanly and the entire cloud interior resolves to _speechCloudPath.
+        var visual = InputHitTest(point) as DependencyObject;
         while (visual is not null)
         {
             if (ReferenceEquals(visual, _speechCloudPath) || ReferenceEquals(visual, _speechClose))

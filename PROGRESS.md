@@ -884,3 +884,7 @@ Follow-up fixes from hardware verification of `v0.4.6`:
 - **Adaptive silence gate (`LiveVoice.kt`, `RealtimeSpec.cs`):** replaced the `MIN_PEAK` click check with pure adaptive chunk RMS tracking (`INITIAL_AMBIENT_RMS = 150.0`, `MIN_RMS = 380.0`, `2.4×` ambient multiplier) and logged `rms`/`ambient` diagnostics in `BlueyLive`, plus added `"Always reply strictly in English..."` directly to `DefaultPersonality`.
 
 Tests after edits: `61/61` protocol fixtures, `183/183` .NET tests, `160/160` Android unit tests.
+
+## v0.4.8 — speech-cloud interior hit-test fix (`InputHitTest`)
+
+- Fixed `OverlayWindow.IsSpeechHit` using `InputHitTest(point)` instead of `VisualTreeHelper.HitTest(this, point)`. Because `_speechText` (`IsHitTestVisible = false`) is a sibling on top of `_speechCloudPath` inside `_speechHolder`, `VisualTreeHelper.HitTest` previously returned `_speechText` and caused `WM_NCHITTEST` to return `HTTRANSPARENT` across the text interior of the cloud (blocking click/drag in the middle of the bubble). Marked `_effectsCanvas` and `_cursor` `IsHitTestVisible = false` as well, and updated `_speechPosition` directly in `MouseMove` while dragging. Android APK unchanged at `0.4.7`.
