@@ -30,6 +30,20 @@ public sealed class ScreenSnapshot
         _targets = targets;
     }
 
+    public IReadOnlyList<ScreenTarget> Targets => _targets;
+
+    /// <summary>First <paramref name="maxLines"/> visible text snippets joined by " / " for research context.</summary>
+    public string? ContextSummary(int maxLines = 40)
+    {
+        var items = _targets
+            .Select(t => t.Text?.Trim() ?? "")
+            .Where(t => t.Length > 0)
+            .Distinct(StringComparer.Ordinal)
+            .Take(maxLines)
+            .ToArray();
+        return items.Length == 0 ? null : string.Join(" / ", items);
+    }
+
     public ScreenTarget? Find(string id)
     {
         if (string.IsNullOrWhiteSpace(id)) return null;

@@ -557,12 +557,8 @@ public sealed class OverlayWindow : Window
         base.OnSourceInitialized(e);
         // No WS_EX_TRANSPARENT here so WM_NCHITTEST fires selectively for the speech cloud + ✕ badge;
         // everywhere else WndProc returns HTTRANSPARENT so clicks behind the overlay pass straight through.
-        const int gwlExStyle = -20;
-        const int wsExToolWindow = 0x00000080;
-        const int wsExNoActivate = 0x08000000;
         var hwnd = new WindowInteropHelper(this).Handle;
-        _ = SetWindowLong(hwnd, gwlExStyle,
-            GetWindowLong(hwnd, gwlExStyle) | wsExToolWindow | wsExNoActivate);
+        NativeMethods.ApplyNonActivatingToolStyle(hwnd);
         HwndSource.FromHwnd(hwnd)?.AddHook(WndProc);
     }
 
@@ -608,12 +604,6 @@ public sealed class OverlayWindow : Window
         }
         return false;
     }
-
-    [DllImport("user32.dll")]
-    private static extern int GetWindowLong(IntPtr hwnd, int index);
-
-    [DllImport("user32.dll")]
-    private static extern int SetWindowLong(IntPtr hwnd, int index, int newStyle);
 
     public new void Show()
     {

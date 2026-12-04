@@ -8,7 +8,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>Bluey</AssemblyName>
     <RootNamespace>GooglyWindows</RootNamespace>
-    <Version>0.4.10</Version>
+    <Version>0.4.11</Version>
     <Product>Bluey for Windows</Product>
     <Description>Bluey host app for Windows — a port of bluey-by-riley (Unlicense).</Description>
     <Copyright>Public domain (Unlicense). Original by rbrown101010.</Copyright>
@@ -26,6 +26,8 @@
 
   <ItemGroup>
     <Resource Include="Resources\Fredoka.ttf" />
+    <Resource Include="..\..\..\shared-protocol\fonts\IBMPlexSans.ttf" Link="Resources\IBMPlexSans.ttf" />
+    <Resource Include="..\..\..\shared-protocol\fonts\IBMPlexMono-Regular.ttf" Link="Resources\IBMPlexMono-Regular.ttf" />
   </ItemGroup>
 
 </Project>

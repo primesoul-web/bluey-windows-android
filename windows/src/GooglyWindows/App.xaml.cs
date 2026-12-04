@@ -23,6 +23,7 @@ public partial class App : Application
     private ApiKeyStore _keys = null!;
     private RealtimeMinter _minter = null!;
     private RealtimeHost _host = null!;
+    private ReportWindow _reports = null!;
     private GeminiSelfTest _selfTest = null!;
 
     private string _logPath = null!;
@@ -52,7 +53,8 @@ public partial class App : Application
 
         _server = new PhoneServer(hostName) { Log = Log };
         _overlay = new OverlayWindow(_server, _settings);
-        _host = new RealtimeHost(_settings, _keys, _minter, _overlay);
+        _reports = new ReportWindow();
+        _host = new RealtimeHost(_settings, _keys, _minter, _overlay, _reports);
         _host.Changed += UpdateTray;
         _host.Log += Log;
         _selfTest = new GeminiSelfTest(_settings, _keys, _minter, text => _overlay.Caption = text, Log);
@@ -144,6 +146,45 @@ public partial class App : Application
 
     private void RunDemoIfAsked(string[] args, string? demoOut)
     {
+        var researchMode = Environment.GetEnvironmentVariable("BLUEY_DEMO_RESEARCH");
+        if (!string.IsNullOrWhiteSpace(researchMode))
+        {
+            var rMode = researchMode.Trim().ToLowerInvariant();
+            var question = Environment.GetEnvironmentVariable("BLUEY_DEMO_TEXT") ?? "Who is the Prime Minister of India?";
+            if (rMode == "loading")
+            {
+                _reports.ShowLoading(question);
+            }
+            else
+            {
+                var sample = new ResearchReport(
+                    question,
+                    "Current Prime Minister of India",
+                    [
+                        "Narendra Modi is the current Prime Minister of India, having led the Union Government since May 2014 and secured a third consecutive term in June 2024.",
+                        "He heads the Council of Ministers and represents the Varanasi constituency in the Lok Sabha.",
+                    ],
+                    [
+                        new ResearchSource("Prime Minister of India — Gov.in", "https://pmindia.gov.in/"),
+                        new ResearchSource("Wikipedia: Narendra Modi", "https://en.wikipedia.org/wiki/Narendra_Modi"),
+                    ]);
+                _reports.Show(sample);
+                if (rMode == "expanded") _reports.ToggleExpanded();
+            }
+            if (!string.IsNullOrWhiteSpace(demoOut))
+            {
+                var captureAt = double.TryParse(Environment.GetEnvironmentVariable("BLUEY_DEMO_AT"),
+                    System.Globalization.CultureInfo.InvariantCulture, out var parsed) && parsed > 0
+                    ? parsed : 0.4;
+                ScheduleOnce(captureAt, () =>
+                {
+                    try { _reports.SaveSnapshot(demoOut); }
+                    finally { Quit(); }
+                });
+            }
+            return;
+        }
+
         var mode = args.Any(a => string.Equals(a, "--demo-tour", StringComparison.OrdinalIgnoreCase))
             ? "tour"
             : Environment.GetEnvironmentVariable("BLUEY_DEMO_BUBBLE");
@@ -405,6 +446,7 @@ public partial class App : Application
     private void Quit()
     {
         Log("quitting");
+        try { _reports.CloseCard(); _reports.Close(); } catch { /* already closed */ }
         try { _overlay.Close(); } catch { /* already closed */ }
         _hotKeys.Dispose();
         _settings.Dispose();

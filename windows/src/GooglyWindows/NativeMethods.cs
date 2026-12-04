@@ -74,4 +74,19 @@ internal static class NativeMethods
 
     [DllImport("user32.dll")]
     public static extern bool DestroyIcon(IntPtr hIcon);
+
+    [DllImport("user32.dll")]
+    private static extern int GetWindowLong(IntPtr hwnd, int index);
+
+    [DllImport("user32.dll")]
+    private static extern int SetWindowLong(IntPtr hwnd, int index, int newStyle);
+
+    /// <summary>Marks a floating overlay/panel window as non-activating tool UI so it stays out of Alt+Tab and never steals focus.</summary>
+    public static void ApplyNonActivatingToolStyle(IntPtr hwnd)
+    {
+        const int gwlExStyle = -20;
+        const int wsExToolWindow = 0x00000080;
+        const int wsExNoActivate = 0x08000000;
+        _ = SetWindowLong(hwnd, gwlExStyle, GetWindowLong(hwnd, gwlExStyle) | wsExToolWindow | wsExNoActivate);
+    }
 }

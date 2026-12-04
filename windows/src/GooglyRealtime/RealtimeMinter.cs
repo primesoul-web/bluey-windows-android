@@ -100,10 +100,10 @@ public sealed class RealtimeMinter
         }
     }
 
-    /// <summary>Turns a rejected mint into the words the user needs to act on — a bad
-    /// key says “re-copy it”, a blocked region says “try another network”, anything
-    /// else shows the raw status and body (port addition).</summary>
-    private static string Explain(int status, string body)
+    /// <summary>Turns a rejected API call into clear user-facing words — a bad key says
+    /// “re-copy it”, a blocked region says “try another network”, anything else shows
+    /// the raw status and body.</summary>
+    internal static string Explain(int status, string body)
     {
         if (status is 401 or 403)
         {

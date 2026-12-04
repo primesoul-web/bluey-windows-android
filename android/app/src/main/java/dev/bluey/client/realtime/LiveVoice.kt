@@ -24,6 +24,7 @@ class LiveVoice(
     private val chirps: ChirpSink,
     private val volumePersistence: VolumePersistence = VolumePersistence.None,
     private val requestMicPermission: (granted: (Boolean) -> Unit) -> Unit = { it(true) },
+    private val nowMs: () -> Long = { System.currentTimeMillis() },
 ) {
     enum class State { Asleep, Waking, Listening, Asking, Thinking, Speaking }
 
@@ -114,6 +115,10 @@ class LiveVoice(
      * Three in a row means something's properly wrong — tell the user instead of
      * silently looping forever (port addition; the original retried endlessly). */
     private var consecutiveFailures = 0
+
+    /** Failed wake mints in a row (reset once a token arrives) + next allowed wake mint timestamp. */
+    private var consecutiveMintFailures = 0
+    private var mintBackoffUntilMs = 0L
 
     /** Turns that were questions (said while holding, or asked when you let go). The Live
      * API has no item ids, so turns are numbered here and sealed at each exchange's end. */
@@ -287,26 +292,46 @@ class LiveVoice(
                 setState(State.Asleep)
                 return@requestMicPermission
             }
-            // Never a silent smile: if the token never comes back — a mint that hung on
-            // the PC, a PC that went away mid-request — say so and stop.
-            armWakeWatchdog()
-            val request = requestToken
-            if (request == null) {
+            val waitMs = (mintBackoffUntilMs - nowMs()).coerceAtLeast(0L)
+            if (waitMs > 0L) {
+                onLog?.invoke("backing off wake mint for ${waitMs}ms (failures=$consecutiveMintFailures)")
+                scope.launch {
+                    delay(waitMs)
+                    if (!wantAwake || state != State.Waking || wakeSerial != serial) return@launch
+                    dispatchWakeMint()
+                }
+            } else {
+                dispatchWakeMint()
+            }
+        }
+    }
+
+    private fun dispatchWakeMint() {
+        // Never a silent smile: if the token never comes back — a mint that hung on
+        // the PC, a PC that went away mid-request — say so and stop.
+        armWakeWatchdog()
+        val request = requestToken
+        if (request == null) {
+            wantAwake = false
+            setState(State.Asleep)
+            return
+        }
+        request { token, model, error ->
+            if (state != State.Waking) return@request
+            if (token == null) {
+                consecutiveMintFailures++
+                val backoff = mintBackoffMs(consecutiveMintFailures)
+                mintBackoffUntilMs = nowMs() + backoff
+                onLog?.invoke("wake mint failed ($consecutiveMintFailures in a row, next backoff ${backoff}ms)")
                 wantAwake = false
                 setState(State.Asleep)
-                return@requestMicPermission
-            }
-            request { token, model, error ->
-                if (state != State.Waking) return@request
-                if (token == null) {
-                    wantAwake = false
-                    setState(State.Asleep)
-                    val message = sessionErrorMessage(error)
-                    onCaption?.invoke(message, true)
-                    onSessionError?.invoke(message)
-                } else {
-                    connect(token, model)
-                }
+                val message = sessionErrorMessage(error)
+                onCaption?.invoke(message, true)
+                onSessionError?.invoke(message)
+            } else {
+                consecutiveMintFailures = 0
+                mintBackoffUntilMs = 0L
+                connect(token, model)
             }
         }
     }
@@ -314,6 +339,7 @@ class LiveVoice(
     fun sleep() {
         val wasRunning = wantAwake || transport != null
         wantAwake = false
+        wakeSerial++
         reconnecting = false
         standDownSilenceWatchdog()
         replyJob?.cancel()
@@ -588,6 +614,8 @@ class LiveVoice(
             scope.launch {
                 if (!wantAwake || transport != null) return@launch
                 if (token != null) {
+                    consecutiveMintFailures = 0
+                    mintBackoffUntilMs = 0L
                     connect(token, model)
                 } else {
                     // The PC may be briefly away; keep trying, exactly like the original
@@ -948,6 +976,11 @@ class LiveVoice(
         const val SPEAK_CAP_MS = 120_000L
         const val MAX_PREREADY_CHUNKS = 100
         const val MAX_PREROLL_CHUNKS = 4
+
+        /** Cooldown after repeated wake mint failures (first retry stays immediate, then
+         *  2s, 5s, 8s… capped at 30s) so an unreachable key/DNS never hammers every second. */
+        fun mintBackoffMs(failures: Int): Long =
+            if (failures <= 1) 0L else (2_000L + (failures - 2) * 3_000L).coerceAtMost(30_000L)
     }
 
     private fun chirp(syllables: Int) {

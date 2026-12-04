@@ -1106,4 +1106,60 @@ class LiveVoiceTest {
         assertEquals(0, transport.sentText("activityEnd").size)
         assertEquals(LiveVoice.State.Listening, live.state)
     }
+
+    @Test
+    fun `mintBackoffMs stays 0 for first retry then backs off and caps at 30s`() {
+        assertEquals(0L, LiveVoice.mintBackoffMs(0))
+        assertEquals(0L, LiveVoice.mintBackoffMs(1))
+        assertEquals(2_000L, LiveVoice.mintBackoffMs(2))
+        assertEquals(5_000L, LiveVoice.mintBackoffMs(3))
+        assertEquals(8_000L, LiveVoice.mintBackoffMs(4))
+        assertEquals(30_000L, LiveVoice.mintBackoffMs(20))
+    }
+
+    @Test
+    fun `repeated wake mint failures back off before re-requesting and reset on success`() = runTest {
+        val scope = CoroutineScope(UnconfinedTestDispatcher(testScheduler))
+        var token: String? = null
+        var mints = 0
+        val live = LiveVoice(
+            scope = scope,
+            makeTransport = { transport },
+            mic = mic,
+            chirps = chirp,
+            nowMs = { testScheduler.currentTime },
+        ).apply {
+            requestToken = { done ->
+                mints++
+                done(token, "gemini-3.8-live", if (token == null) "DNS down" else null)
+            }
+        }
+
+        // First failure -> immediate retry allowed, second failure arms 2s cooldown.
+        live.wake()
+        live.wake()
+        assertEquals(2, mints)
+        assertEquals(LiveVoice.State.Asleep, live.state)
+
+        // Immediate third wake holds off in Waking until the 2s cooldown elapses.
+        token = "recovered-token"
+        live.wake()
+        assertEquals(LiveVoice.State.Waking, live.state)
+        assertEquals(2, mints)
+
+        advanceTimeBy(1_999)
+        pump()
+        assertEquals(2, mints)
+
+        advanceTimeBy(1)
+        pump()
+        assertEquals(3, mints)
+        assertEquals(LiveVoice.State.Listening, live.state)
+
+        // Successful mint reset backoff, so a later wake asks immediately.
+        live.sleep()
+        token = null
+        live.wake()
+        assertEquals(4, mints)
+    }
 }

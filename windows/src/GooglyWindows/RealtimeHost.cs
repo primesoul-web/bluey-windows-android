@@ -22,7 +22,9 @@ public sealed class RealtimeHost
     private readonly HostSettings _settings;
     private readonly ApiKeyStore _keys;
     private readonly RealtimeMinter _minter;
+    private readonly WebResearchClient _research;
     private readonly OverlayWindow _overlay;
+    private readonly ReportWindow _reports;
     private readonly Dispatcher _ui;
     private readonly PointingChoreographer _choreographer = new();
     private readonly Stopwatch _clock = Stopwatch.StartNew();
@@ -52,12 +54,20 @@ public sealed class RealtimeHost
 
     public event Action? Changed;
 
-    public RealtimeHost(HostSettings settings, ApiKeyStore keys, RealtimeMinter minter, OverlayWindow overlay)
+    public RealtimeHost(
+        HostSettings settings,
+        ApiKeyStore keys,
+        RealtimeMinter minter,
+        OverlayWindow overlay,
+        ReportWindow? reports = null,
+        WebResearchClient? research = null)
     {
         _settings = settings;
         _keys = keys;
         _minter = minter;
         _overlay = overlay;
+        _reports = reports ?? new ReportWindow();
+        _research = research ?? new WebResearchClient();
         _ui = Dispatcher.CurrentDispatcher;
 
         _overlay.CaptionDismissed += () =>
@@ -382,13 +392,37 @@ public sealed class RealtimeHost
                 return ("Your cursor will head home once you finish talking.", null);
 
             case "web_research":
-                return ("Web research isn't in this build yet — research cards arrive in the next milestone. Tell the user in a few words.", null);
+                return await RunWebResearchAsync(TryGetString(args, "question"));
 
             case "go_to_sleep":
                 return ("Going to sleep. Say a very short goodbye.", null);
 
             default:
                 return ($"Unknown tool {name}.", null);
+        }
+    }
+
+    private async Task<(string Text, string? Image)> RunWebResearchAsync(string rawQuestion)
+    {
+        var question = rawQuestion.Trim();
+        if (string.IsNullOrEmpty(question))
+            return ("What should I research?", null);
+
+        await _ui.InvokeAsync(() => _reports.ShowLoading(question));
+        try
+        {
+            var screenContext = Snapshot?.ContextSummary(40);
+            var report = await _research.ResearchAsync(_keys.Get("gemini"), question, screenContext)
+                .ConfigureAwait(false);
+            Log?.Invoke($"web_research ok ({report.Paragraphs.Count} paragraphs, {report.Sources.Count} sources)");
+            await _ui.InvokeAsync(() => _reports.Show(report));
+            return (ReportLayout.FormatToolResult(report), null);
+        }
+        catch (Exception ex)
+        {
+            Log?.Invoke($"web_research failed: {ex.Message}");
+            await _ui.InvokeAsync(() => _reports.ShowError(ex.Message));
+            return ($"Research failed: {ex.Message}. Tell the user in a few words.", null);
         }
     }
 
