@@ -86,7 +86,7 @@ public class TrayCatalogTests : IDisposable
             Assert.True(defaults.ShowCursor);
             Assert.Equal("", defaults.Personality);
             Assert.Equal("gemini-3.8-live", defaults.RealtimeModel);
-            Assert.Equal("gemini-2.5-flash-lite", defaults.ResearchModel);
+            Assert.Equal("gemini-3.5-flash-lite", defaults.ResearchModel);
         }
 
         using (var updated = HostSettings.CreateForTest(_settingsPath))
@@ -121,7 +121,8 @@ public class TrayCatalogTests : IDisposable
 
         Assert.Contains("gemini-3.8-live", TrayCatalog.LiveModels);
         Assert.Contains("gemini-4-live", TrayCatalog.LiveModels);
-        Assert.Contains("gemini-2.5-flash-lite", TrayCatalog.ResearchModels);
+        Assert.Contains("gemini-3.5-flash-lite", TrayCatalog.ResearchModels);
+        Assert.Equal(TrayCatalog.ResearchModels.Count, TrayCatalog.ResearchModels.Distinct().Count());
     }
 
     public void Dispose()

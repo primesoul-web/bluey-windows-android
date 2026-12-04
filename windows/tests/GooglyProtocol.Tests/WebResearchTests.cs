@@ -80,9 +80,9 @@ public class WebResearchTests
 
         Assert.NotNull(handler.LastRequest);
         Assert.Equal("AIza-fake-key", handler.LastRequest!.Headers.GetValues("x-goog-api-key").Single());
-        Assert.Contains("models/gemini-2.5-flash-lite:generateContent", handler.LastRequest.RequestUri!.AbsoluteUri);
+        Assert.Contains("models/gemini-3.5-flash-lite:generateContent", handler.LastRequest.RequestUri!.AbsoluteUri);
         Assert.Contains("\"google_search\"", handler.LastBody);
-        Assert.DoesNotContain("thinkingConfig", handler.LastBody);
+        Assert.Contains("\"thinkingLevel\":\"LOW\"", handler.LastBody);
         Assert.Contains("Chrome / Wikipedia", handler.LastBody);
 
         Assert.Equal("Current Prime Minister of India", report.Title);
@@ -122,8 +122,166 @@ public class WebResearchTests
             quotaClient.ResearchAsync("key", "test", model: "gemini-3.8-flash"));
         Assert.Contains("HTTP 429", quotaEx.Message);
         Assert.Contains("You exceeded your current quota.", quotaEx.Message);
-        Assert.Contains("gemini-2.5-flash-lite", quotaEx.Message);
+        Assert.Contains("gemini-3.5-flash-lite", quotaEx.Message);
         Assert.DoesNotContain("{", quotaEx.Message);
+    }
+
+    private static HttpResponseMessage? TryStubSearchFeed(Uri uri) => uri.Host switch
+    {
+        "en.wikipedia.org" => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent("""
+            {
+              "query": {
+                "pages": {
+                  "1": { "index": 1, "title": "Miss Universe 2026", "fullurl": "https://en.wikipedia.org/wiki/Miss_Universe_2026", "extract": "The 75th Miss Universe pageant took place in November 2026." }
+                }
+              }
+            }
+            """, Encoding.UTF8, "application/json"),
+        },
+        "news.google.com" => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent("""
+            <rss version="2.0"><channel>
+              <item>
+                <title>Jennifer Bareto wins Miss Universe 2026 - WWD</title>
+                <link>https://news.google.com/rss/articles/sample123</link>
+                <pubDate>Wed, 25 Nov 2026 08:00:00 GMT</pubDate>
+                <source url="https://wwd.com">WWD</source>
+              </item>
+            </channel></rss>
+            """, Encoding.UTF8, "application/xml"),
+        },
+        "www.bing.com" => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent("""
+            <rss version="2.0"><channel>
+              <item>
+                <title>Current | Future of Banking</title>
+                <link>https://current.com/?utm_source=bing</link>
+                <description>Unrelated banking fintech result.</description>
+              </item>
+            </channel></rss>
+            """, Encoding.UTF8, "application/xml"),
+        },
+        "api.duckduckgo.com" => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent("""{"AbstractText":"","AbstractURL":""}""", Encoding.UTF8, "application/json"),
+        },
+        _ => null,
+    };
+
+    [Fact]
+    public async Task ResearchAsync_FallsBackToOpenWebSearchWhenNativeSearchIs404()
+    {
+        var seenHosts = new List<string>();
+        var geminiBodies = new List<string>();
+        var geminiUris = new List<string>();
+
+        var handler = new StubHandler(req =>
+        {
+            var uri = req.RequestUri!;
+            seenHosts.Add(uri.Host);
+            if (TryStubSearchFeed(uri) is { } searchResp) return searchResp;
+
+            var body = req.Content!.ReadAsStringAsync().GetAwaiter().GetResult();
+            geminiUris.Add(uri.AbsoluteUri);
+            geminiBodies.Add(body);
+
+            if (body.Contains("\"google_search\"", StringComparison.Ordinal))
+            {
+                return new HttpResponseMessage(HttpStatusCode.NotFound)
+                {
+                    Content = new StringContent("""{"error":{"code":404,"message":"models/gemini-2.5-flash-lite is no longer available to new users."}}""", Encoding.UTF8, "application/json"),
+                };
+            }
+
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("""
+                {
+                  "candidates": [
+                    {
+                      "content": {
+                        "parts": [
+                          {
+                            "text": "Miss Universe 2026 Winner\n\nJennifer Bareto won the 75th Miss Universe title in November 2026.\n\n**USED_SOURCES: 2, 1**"
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                }
+                """, Encoding.UTF8, "application/json"),
+            };
+        });
+
+        var client = new WebResearchClient(handler);
+        var report = await client.ResearchAsync("AIza-free-key", "current Miss Universe", model: "gemini-2.5-flash-lite");
+
+        Assert.Equal(2, geminiUris.Count);
+        Assert.Contains("gemini-2.5-flash-lite", geminiUris[0]);
+        Assert.Contains("gemini-3.5-flash-lite", geminiUris[1]);
+        Assert.DoesNotContain("\"google_search\"", geminiBodies[1]);
+        Assert.Contains("Jennifer Bareto", geminiBodies[1]);
+
+        Assert.Equal("Miss Universe 2026 Winner", report.Title);
+        Assert.Single(report.Paragraphs);
+        Assert.DoesNotContain("USED_SOURCES", report.PlainText);
+        Assert.Equal(2, report.Sources.Count);
+        Assert.Equal("https://news.google.com/rss/articles/sample123", report.Sources[0].Url);
+        Assert.Equal("https://en.wikipedia.org/wiki/Miss_Universe_2026", report.Sources[1].Url);
+        Assert.DoesNotContain(report.Sources, s => s.Url.Contains("current.com"));
+        Assert.Contains("news.google.com", seenHosts);
+    }
+
+    [Fact]
+    public async Task ResearchAsync_FreeTier429OnNativeSearch_FallsBackToOpenWebSearch()
+    {
+        var geminiModels = new List<string>();
+        var handler = new StubHandler(req =>
+        {
+            var uri = req.RequestUri!;
+            if (TryStubSearchFeed(uri) is { } searchResp) return searchResp;
+
+            geminiModels.Add(uri.AbsoluteUri);
+            var body = req.Content!.ReadAsStringAsync().GetAwaiter().GetResult();
+            if (body.Contains("\"google_search\"", StringComparison.Ordinal))
+            {
+                return new HttpResponseMessage(HttpStatusCode.TooManyRequests)
+                {
+                    Content = new StringContent("""{"error":{"code":429,"message":"Search grounding quota exhausted for Free Tier."}}""", Encoding.UTF8, "application/json"),
+                };
+            }
+
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("""
+                {
+                  "candidates": [
+                    {
+                      "content": {
+                        "parts": [
+                          {
+                            "text": "Miss Universe 2026\n\nJennifer Bareto won Miss Universe 2026.\n\nUSED_SOURCES: 2"
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                }
+                """, Encoding.UTF8, "application/json"),
+            };
+        });
+
+        var client = new WebResearchClient(handler);
+        var report = await client.ResearchAsync("AIza-free-key", "current Miss Universe");
+
+        Assert.Equal(2, geminiModels.Count);
+        Assert.All(geminiModels, m => Assert.Contains("gemini-3.5-flash-lite", m));
+        Assert.Single(report.Sources);
+        Assert.Equal("Jennifer Bareto wins Miss Universe 2026 - WWD", report.Sources[0].Title);
     }
 
     [Fact]

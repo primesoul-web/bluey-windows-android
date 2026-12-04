@@ -79,9 +79,9 @@ public static class TrayCatalog
     public static IReadOnlyList<string> ResearchModels { get; } =
     [
         WebResearchClient.DefaultModel,
+        "gemini-3.1-flash-lite",
         "gemini-3.8-flash",
         "gemini-4-hydrogen",
-        "gemini-3.5-flash-lite",
     ];
 
     public static string NotesDirectory(string documentsDirectory) =>

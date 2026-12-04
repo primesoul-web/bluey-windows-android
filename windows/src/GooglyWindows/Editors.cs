@@ -99,7 +99,7 @@ public sealed class KeyWindow : Window
         root.Children.Add(researchModelPicker);
         root.Children.Add(new TextBlock
         {
-            Text = $"Default {WebResearchClient.DefaultModel} (Free Tier 500/day Google Search). Paid keys can select gemini-3.8-flash or gemini-4-hydrogen.",
+            Text = $"Default {WebResearchClient.DefaultModel} (500/day Free Tier; automatically uses open web search when native Search grounding is disabled).",
             TextWrapping = TextWrapping.Wrap,
             Opacity = 0.6,
             Margin = new Thickness(0, 4, 0, 14),
