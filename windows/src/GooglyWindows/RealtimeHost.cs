@@ -1,4 +1,7 @@
-using System.IO;
+using System.Diagnostics;
+using System.Globalization;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Windows.Threading;
 using GooglyProtocol;
 using GooglyRealtime;
@@ -7,10 +10,8 @@ namespace GooglyWindows;
 
 /// <summary>
 /// The PC's half of live voice. The phone runs the Gemini Live session (its mic, its
-/// speaker); the PC hands it a short-lived token, runs its tools and shows captions.
-/// Port of the M2 slice of <c>RealtimeHost.swift</c> — the cursor-driven parts (pointing
-/// choreography, control pacing) land with M3/M4. Everything here runs on the UI thread,
-/// alongside the tray it drives.
+/// speaker); the PC hands it a short-lived token, runs its tools (pointing now in M3.3;
+/// vision/control in M4), and shows captions beside Bluey's cursor on the overlay.
 /// </summary>
 public sealed class RealtimeHost
 {
@@ -21,7 +22,13 @@ public sealed class RealtimeHost
     private readonly HostSettings _settings;
     private readonly ApiKeyStore _keys;
     private readonly RealtimeMinter _minter;
-    private readonly CaptionWindow _captions;
+    private readonly OverlayWindow _overlay;
+    private readonly Dispatcher _ui;
+    private readonly PointingChoreographer _choreographer = new();
+    private readonly Stopwatch _clock = Stopwatch.StartNew();
+
+    /// <summary>Populated by M4's <c>look_at_screen</c> so <c>point_at</c> resolves target ids.</summary>
+    public ScreenSnapshot? Snapshot { get; set; }
 
     /// <summary>Tools run one at a time, in the order he asked for them.</summary>
     private Task _toolChain = Task.CompletedTask;
@@ -31,24 +38,34 @@ public sealed class RealtimeHost
 
     private DispatcherTimer? _captionClear;
     private DispatcherTimer? _readingDone;
-
-    /// <summary>How long the last reply got to stay up — re-armed when the user drags
-    /// the bubble (reading in place beats a fade mid-drag, v0.3.7).</summary>
+    private DispatcherTimer? _choreographyTimer;
     private double _lastReadSeconds = 6.0;
 
     /// <summary>True while he's awake and talking with you (false = follow mode).</summary>
     public bool Awake { get; private set; }
 
+    /// <summary>True while a reply is up on screen (keeps pointing held while speaking).</summary>
+    public bool Speaking => _choreographer.Speaking;
+
     public event Action? Changed;
 
-    public RealtimeHost(HostSettings settings, ApiKeyStore keys, RealtimeMinter minter, CaptionWindow captions)
+    public RealtimeHost(HostSettings settings, ApiKeyStore keys, RealtimeMinter minter, OverlayWindow overlay)
     {
         _settings = settings;
         _keys = keys;
         _minter = minter;
-        _captions = captions;
-        _captions.DragBegun += RearmReadingTimer;
+        _overlay = overlay;
+        _ui = Dispatcher.CurrentDispatcher;
+
+        _overlay.CaptionDismissed += () =>
+        {
+            _readingDone?.Stop();
+            _readingDone = null;
+            SetSpeaking(false);
+        };
     }
+
+    private double Now => _clock.Elapsed.TotalSeconds;
 
     /// <summary>Handles a request from the phone. <paramref name="reply"/> sends a packet back to that phone.</summary>
     public void Handle(Packet packet, Action<Packet> reply)
@@ -60,8 +77,7 @@ public sealed class RealtimeHost
                 break;
 
             case "transcribe":
-                // M5 (meeting notes): a recorded chunk. Failure-shaped reply until then,
-                // exactly like the original's decode-failure path.
+                // M5 (meeting notes): a recorded chunk. Failure-shaped reply until then.
                 reply(new Packet { Command = "transcribe", CallID = packet.CallID, Text = null });
                 break;
 
@@ -79,28 +95,17 @@ public sealed class RealtimeHost
                 break;
 
             case "caption":
-                // His reply, streaming in. An empty text hides the last bubble (he's being asked
-                // something new). It shows beside his cursor from M3 on; above where the phone
-                // sits until then.
                 var text = (packet.Text ?? "").Trim();
                 _readingDone?.Stop();
                 _readingDone = null;
                 ShowCaption(text.Length == 0 ? null : text, forSeconds: 0);
-                if (text.Length > 0) Speaking = true;
+                SetSpeaking(text.Length > 0);
                 break;
 
             case "captionDone":
-                // Keep the bubble (and his pointing) up long enough to read, then tidy away.
                 var done = packet.Text ?? "";
                 if (done.Length > 0) ShowCaption(done, forSeconds: 0);
-                var words = (double)done.Split(' ', StringSplitOptions.RemoveEmptyEntries).Length;
-                // The original's min(max(2.8, 1.2 + words·0.32), 12) + 3. Ported with the
-                // value and lower bound swapped (v0.3.5 and earlier): Math.Clamp(2.8,
-                // computed, 12) throws ArgumentOutOfRangeException once 1.2 + words·0.32
-                // passes 12 — any reply over ~33 words — which killed this timer arm and
-                // left the bubble up forever ("it stays long and I can't close it").
-                var readTime = Math.Clamp(1.2 + words * 0.32, 2.8, 12) + 3;
-                _lastReadSeconds = readTime;
+                _lastReadSeconds = CaptionGeometry.ReadTimeSeconds(done);
                 RearmReadingTimer();
                 break;
 
@@ -116,12 +121,9 @@ public sealed class RealtimeHost
         }
     }
 
-    /// <summary>True while a reply is up (drives pointing choreography from M3 on).</summary>
-    public bool Speaking { get; private set; }
-
     private async void MintFor(Packet packet, Action<Packet> reply)
     {
-        var started = System.Diagnostics.Stopwatch.StartNew();
+        var started = Stopwatch.StartNew();
         try
         {
             Log?.Invoke($"minting live token (model {_settings.RealtimeModel}, control {_settings.ComputerControl})");
@@ -134,16 +136,11 @@ public sealed class RealtimeHost
         catch (RealtimeMintException e)
         {
             Log?.Invoke($"mint failed after {started.ElapsedMilliseconds} ms: {e.Message}");
-            // The phone shows the reason on its screen (error is a port addition);
-            // the PC keeps its own caption too.
             reply(new Packet { Command = "realtimeToken", CallID = packet.CallID, Text = null, Error = e.Message });
             ShowCaption(e.Message, forSeconds: 6);
         }
         catch (Exception e)
         {
-            // Anything else (a DPAPI failure, a spec bug, an unexpected runtime error)
-            // must still reach the phone — an async-void escape would leave it waiting
-            // for its 20-second give-up watchdog with no reason (port addition).
             var message = "Gemini wouldn't start a voice session: something went wrong on the PC — " +
                 $"see the log ({e.GetType().Name}: {Truncate(e.Message, 120)}).";
             Log?.Invoke($"mint threw {e.GetType().Name} after {started.ElapsedMilliseconds} ms: {e}");
@@ -158,21 +155,85 @@ public sealed class RealtimeHost
     public void SetAwake(bool on)
     {
         Awake = on;
+        _choreographer.SetAwake(on, Now);
+        _overlay.Engine.Awake = on;
+        _overlay.Engine.BrainMood = null;
+        _overlay.Engine.GazeOverride = null;
         if (!on)
         {
             _readingDone?.Stop();
             _readingDone = null;
-            Speaking = false;
+            StopChoreography();
+            _overlay.SpeechTarget = null;
+            _overlay.GoHome();
             ShowCaption(null, forSeconds: 0);
         }
         Changed?.Invoke();
     }
 
+    // MARK: Pointing choreography (FIFO queue + hold times)
+
+    private void SetSpeaking(bool on) => _choreographer.SetSpeaking(on, Now);
+
+    private int EnqueuePoint(Pt spot, RectBox thing)
+    {
+        _choreographer.Enqueue(spot, thing);
+        StartChoreography();
+        return _choreographer.PendingCount;
+    }
+
+    private void RequestHome()
+    {
+        _choreographer.RequestHome();
+        StartChoreography();
+    }
+
+    private void StartChoreography()
+    {
+        if (_choreographyTimer is null)
+        {
+            _choreographyTimer = new DispatcherTimer(DispatcherPriority.Render, _ui)
+            {
+                Interval = TimeSpan.FromMilliseconds(33),
+            };
+            _choreographyTimer.Tick += (_, _) => Choreograph();
+            _choreographyTimer.Start();
+        }
+        Choreograph();
+    }
+
+    private void Choreograph()
+    {
+        var step = _choreographer.Step(Now, _overlay.Engine.IsHome);
+        switch (step.Kind)
+        {
+            case ChoreographKind.FlyTo:
+                _overlay.SpeechTarget = step.Thing;
+                _overlay.Engine.GazeOverride = null;
+                _overlay.FlyTo(step.Spot);
+                break;
+
+            case ChoreographKind.GoHome:
+                _overlay.GoHome();
+                _overlay.Engine.GazeOverride = null;
+                _overlay.SpeechTarget = null;
+                StopChoreography();
+                break;
+
+            case ChoreographKind.Stop:
+                StopChoreography();
+                break;
+        }
+    }
+
+    private void StopChoreography()
+    {
+        _choreographyTimer?.Stop();
+        _choreographyTimer = null;
+    }
+
     // MARK: Captions
 
-    /// <summary>Arms (or re-arms) the reading timer: after [_lastReadSeconds] the bubble
-    /// tidies away. Also re-armed by a drag — the user is mid-interaction, so the
-    /// bubble must not fade out under their hand.</summary>
     private void RearmReadingTimer()
     {
         _readingDone?.Stop();
@@ -181,7 +242,7 @@ public sealed class RealtimeHost
         {
             _readingDone = null;
             timer.Stop();
-            Speaking = false;
+            SetSpeaking(false);
             ShowCaption(null, forSeconds: 0);
         };
         _readingDone = timer;
@@ -192,7 +253,7 @@ public sealed class RealtimeHost
     {
         _captionClear?.Stop();
         _captionClear = null;
-        _captions.Show(text);
+        _overlay.Caption = text;
         if (text is not null && forSeconds > 0)
         {
             var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(forSeconds) };
@@ -200,35 +261,135 @@ public sealed class RealtimeHost
             {
                 _captionClear = null;
                 timer.Stop();
-                _captions.Show(null);
+                _overlay.Caption = null;
             };
             _captionClear = timer;
             timer.Start();
         }
     }
 
-    // MARK: Tools (M2 stand-ins — see PROGRESS.md; M3/M4 bring the real ones)
+    // MARK: Tools
 
-    private Task<(string Text, string? Image)> RunTool(string name, string arguments) => Task.Run(() =>
+    private async Task<(string Text, string? Image)> RunTool(string name, string arguments)
     {
+        var args = ParseArgs(arguments);
+
         if (ActionNames.Contains(name))
         {
             if (!_settings.ComputerControl)
-            {
-                return ("The user has turned off computer control in the tray menu. You can still look and point.", (string?)null);
-            }
-            return ($"That action ({name}) isn't wired up in this build yet — computer control arrives in the next milestone. Tell the user in a few words.", (string?)null);
+                return ("The user has turned off computer control in the tray menu. You can still look and point.", null);
+            return ($"That action ({name}) isn't wired up in this build yet — computer control arrives in the next milestone. Tell the user in a few words.", null);
         }
-        return name switch
+
+        switch (name)
         {
-            "look_at_screen" => ("I can't see the screen yet — screen viewing arrives in the next milestone. Tell the user in a few words.", (string?)null),
-            "point_at" => ("Call look_at_screen first.", (string?)null),
-            "point_at_spot" => ("I can't point at the screen yet — my on-screen cursor arrives in the next milestone.", (string?)null),
-            "stop_pointing" => ("There's no cursor to send home in this build yet (the on-screen cursor arrives in the next milestone).", (string?)null),
-            "web_research" => ("Web research isn't in this build yet — research cards arrive in the next milestone. Tell the user in a few words.", (string?)null),
-            // The phone closes the session after this call; the PC just tidies up.
-            "go_to_sleep" => ("Going to sleep. Say a very short goodbye.", (string?)null),
-            _ => ($"Unknown tool {name}.", (string?)null),
-        };
-    });
+            case "look_at_screen":
+                return ("I can't see the screen yet — screen viewing arrives in the next milestone. Tell the user in a few words.", null);
+
+            case "point_at":
+            {
+                var id = TryGetString(args, "target_id").Trim();
+                return await _ui.InvokeAsync(() =>
+                {
+                    if (Snapshot is { } snap)
+                    {
+                        var found = snap.Find(id);
+                        if (found is { } t)
+                        {
+                            var queued = EnqueuePoint(new Pt(t.Rect.MidX, t.Rect.MaxY + 3), t.Rect);
+                            return (queued > 0
+                                ? $"Queued: your cursor will point at \"{t.Text}\" after the earlier spots."
+                                : $"Pointing at \"{t.Text}\".", (string?)null);
+                        }
+                        if (!GridMath.TryParseSpotTarget(id, out _, out _))
+                            return ($"No target {id}. Use an id from the last look_at_screen.", (string?)null);
+                    }
+
+                    // M3 fallback (plan.md §4): accept grid spots before M4's UI reader lands.
+                    if (GridMath.TryParseSpotTarget(id, out var gx, out var gy) ||
+                        (TryGetDouble(args, "x", out gx) && TryGetDouble(args, "y", out gy)))
+                    {
+                        var spot = GridMath.GridPoint(gx, gy, _overlay.ScreenBounds);
+                        var queued = EnqueuePoint(spot, GridMath.SpotRect(spot));
+                        return (queued > 0
+                            ? "Queued: your cursor will point there after the earlier spots."
+                            : "Pointing there.", (string?)null);
+                    }
+                    return ("Call look_at_screen first.", (string?)null);
+                });
+            }
+
+            case "point_at_spot":
+            {
+                if (!TryGetDouble(args, "x", out var x) || !TryGetDouble(args, "y", out var y))
+                    return ("Give x and y.", null);
+                return await _ui.InvokeAsync(() =>
+                {
+                    var spot = GridMath.GridPoint(x, y, _overlay.ScreenBounds);
+                    var queued = EnqueuePoint(spot, GridMath.SpotRect(spot));
+                    return (queued > 0
+                        ? "Queued: your cursor will point there after the earlier spots."
+                        : "Pointing there.", (string?)null);
+                });
+            }
+
+            case "stop_pointing":
+                await _ui.InvokeAsync(RequestHome);
+                return ("Your cursor will head home once you finish talking.", null);
+
+            case "web_research":
+                return ("Web research isn't in this build yet — research cards arrive in the next milestone. Tell the user in a few words.", null);
+
+            case "go_to_sleep":
+                return ("Going to sleep. Say a very short goodbye.", null);
+
+            default:
+                return ($"Unknown tool {name}.", null);
+        }
+    }
+
+    private static JsonObject? ParseArgs(string raw)
+    {
+        try
+        {
+            return JsonNode.Parse(raw) as JsonObject;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static bool TryGetDouble(JsonObject? obj, string key, out double value)
+    {
+        value = 0;
+        var node = obj?[key];
+        if (node is null) return false;
+        try
+        {
+            if (node.GetValue<JsonElement>() is { } el)
+            {
+                if (el.ValueKind == System.Text.Json.JsonValueKind.Number && el.TryGetDouble(out value))
+                    return double.IsFinite(value);
+                if (el.ValueKind == System.Text.Json.JsonValueKind.String &&
+                    double.TryParse(el.GetString(), NumberStyles.Float, CultureInfo.InvariantCulture, out value))
+                    return double.IsFinite(value);
+            }
+        }
+        catch { /* fall through */ }
+        return false;
+    }
+
+    private static string TryGetString(JsonObject? obj, string key)
+    {
+        var node = obj?[key];
+        if (node is null) return "";
+        try
+        {
+            if (node.GetValue<JsonElement>() is { ValueKind: System.Text.Json.JsonValueKind.String } el)
+                return el.GetString() ?? "";
+        }
+        catch { /* fall through */ }
+        return "";
+    }
 }

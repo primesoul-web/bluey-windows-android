@@ -22,7 +22,6 @@ public partial class App : Application
     private HostSettings _settings = null!;
     private ApiKeyStore _keys = null!;
     private RealtimeMinter _minter = null!;
-    private CaptionWindow _captions = null!;
     private RealtimeHost _host = null!;
     private GeminiSelfTest _selfTest = null!;
 
@@ -50,13 +49,13 @@ public partial class App : Application
         _settings = new HostSettings();
         _keys = new ApiKeyStore();
         _minter = new RealtimeMinter();
-        _captions = new CaptionWindow { PhonePosition = _settings.PhonePosition };
-        _host = new RealtimeHost(_settings, _keys, _minter, _captions);
-        _host.Changed += UpdateTray;
-        _host.Log += Log;
-        _selfTest = new GeminiSelfTest(_settings, _keys, _minter, _captions, Log);
 
         _server = new PhoneServer(hostName) { Log = Log };
+        _overlay = new OverlayWindow(_server, _settings);
+        _host = new RealtimeHost(_settings, _keys, _minter, _overlay);
+        _host.Changed += UpdateTray;
+        _host.Log += Log;
+        _selfTest = new GeminiSelfTest(_settings, _keys, _minter, text => _overlay.Caption = text, Log);
         _server.Started += port => Dispatcher.BeginInvoke(() =>
         {
             try { _advertiser.Dispose(); } catch { /* not started yet */ }
@@ -112,13 +111,11 @@ public partial class App : Application
         _tray.HotKeyMessage += _hotKeys.Handle;
         _hotKeys.WakeSleepPressed += ToggleAwake;
 
-        // The M3 overlay replaces the M1 face driver: the character on screen drives
-        // the phone's face (gaze toward him, your mouse while tucked, moods, drowsiness).
-        _overlay = new OverlayWindow(_server, _settings);
+        // The M3 overlay replaces the M1 face driver and M2 caption window: the character
+        // on screen drives the phone's face and carries Bluey's speech cloud.
         _settings.Changed += () => Dispatcher.BeginInvoke(() =>
         {
             _overlay.ApplySettings();
-            _captions.PhonePosition = _settings.PhonePosition;
             SyncTrayOverlaySettings();
         });
         _overlay.Show();
@@ -162,27 +159,28 @@ public partial class App : Application
                 var y = normalized == "top" ? 40 : height * 0.55;
                 var thing = new Rect(width * 0.3, y, 90, 22);
                 demoTarget = thing;
-                var label = Environment.GetEnvironmentVariable("BLUEY_DEMO_TEXT") ?? "Ctrl+T";
-                ScheduleOnce(0.35, () =>
+                var text = Environment.GetEnvironmentVariable("BLUEY_DEMO_TEXT")
+                    ?? "That's the prompt box, where you type to Bluey. Cheeky little thing.";
+                ScheduleOnce(0.45, () =>
                 {
                     if (normalized != "home")
+                    {
+                        _overlay.SpeechTarget = new RectBox(thing.Left, thing.Top, thing.Width, thing.Height);
                         _overlay.FlyTo(new Pt(thing.Left + thing.Width / 2, thing.Bottom + 3));
-                    _overlay.Bubble(label, life: 2.0);
-                });
-                ScheduleOnce(1.15, () =>
-                {
-                    _overlay.ClickEffect(_overlay.Engine.Tip, right: false);
-                    _overlay.TypedEffect("Hi");
+                    }
+                    _overlay.Caption = text;
                 });
             }
         }
 
         if (!string.IsNullOrWhiteSpace(demoOut))
         {
+            var isSpeechDemo = !string.IsNullOrWhiteSpace(mode) &&
+                !string.Equals(mode.Trim(), "tour", StringComparison.OrdinalIgnoreCase);
             var captureAt = double.TryParse(Environment.GetEnvironmentVariable("BLUEY_DEMO_AT"),
                 System.Globalization.CultureInfo.InvariantCulture, out var parsed) && parsed > 0
                 ? parsed
-                : 1.45;
+                : (isSpeechDemo ? 2.5 : 1.45);
             ScheduleOnce(captureAt, () =>
             {
                 try { _overlay.SaveSnapshot(demoOut, demoTarget); }

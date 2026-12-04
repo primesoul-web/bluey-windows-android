@@ -834,3 +834,29 @@ Tests after edits: `61/61` protocol fixtures, `175/175` .NET tests (9 new
 verification (`m32_comet_flight.png`, `m32_string_effects.png`, `m32_tour_redirect.png`,
 `m32_bluey_glyphs.png`).
 Pending user hardware sign-off (`Preview M3.2 Motion…` / `BLUEY_DEMO_BUBBLE=tour`) before M3.3.
+
+## v0.4.5 — M3.3: pointing tools + speech cloud on the cursor
+
+User confirmed M3.2 hardware gate. Ported M3.3 from `Mac/Sources/GooglyMac/RealtimeHost.swift`
+and `CursorOverlay.swift` (`renderSpeech` / `layoutCaption`), unifying captions and the
+cursor onto one topmost overlay window:
+
+- **Pointing queue & timers (`GooglyRealtime/PointingMath.cs`):** FIFO `PointingChoreographer`
+  (`1.0 s` flight + `2.2 s` minimum hold, held while `Speaking`, `1.2 s` return after quiet
+  once `stop_pointing` was called or `5.0 s` idle), `GridMath` (`0–1000` mapping + `@x,y`
+  spot fallback for `point_at`), `ScreenSnapshot` target registry (ready for M4), and
+  `CaptionGeometry.ReadTimeSeconds`.
+- **Cursor-attached speech cloud (`OverlayWindow.cs`, `Fonts.cs`, retiring `CaptionWindow.cs`):**
+  integrated white -> `#EEF0FF` gradient cloud with `Berry2` border and curved `18 pt` tail,
+  `SpeechCloudLayout` placement ladder (above pointed target -> below cursor tail-up when
+  out of room at top -> above phone when home), spring pop-in (`k = 260, damping = 12`),
+  `0.22 s` fade/shrink out, gentle `sin(2.2t)·2` bob, click-or-`✕` dismissibility, and
+  surgical `WM_NCHITTEST` returning `HTTRANSPARENT` everywhere except the cloud and `✕` badge.
+- **`RealtimeHost.cs` + `GeminiSelfTest.cs` + `App.xaml.cs`:** wired `point_at`,
+  `point_at_spot`, and `stop_pointing` on the UI dispatcher with a `~30 Hz` choreography
+  timer, shared `SetSpeaking` / `captionDone` hold lifecycle, and `BLUEY_DEMO_BUBBLE=top|middle|home`
+  cloud verification hooks.
+
+Tests after edits: `61/61` protocol fixtures, `183/183` .NET tests (8 new `PointingMathTests`),
+`155/155` Android unit tests, and visual PNG verification (`m33_bubble_top.png`,
+`m33_bubble_middle.png`, `m33_bubble_home.png`). Pending M3.3 hardware gate before M3.4.

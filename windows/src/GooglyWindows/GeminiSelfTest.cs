@@ -32,7 +32,7 @@ public sealed class GeminiSelfTest
     private readonly HostSettings _settings;
     private readonly ApiKeyStore _keys;
     private readonly RealtimeMinter _minter;
-    private readonly CaptionWindow _captions;
+    private readonly Action<string?> _showCaption;
     private readonly Action<string> _log;
     private readonly System.Windows.Threading.Dispatcher _ui;
 
@@ -45,12 +45,12 @@ public sealed class GeminiSelfTest
     private const string ActivityEnd = """{"realtimeInput":{"activityEnd":{}}}""";
 
     public GeminiSelfTest(HostSettings settings, ApiKeyStore keys, RealtimeMinter minter,
-        CaptionWindow captions, Action<string> log)
+        Action<string?> showCaption, Action<string> log)
     {
         _settings = settings;
         _keys = keys;
         _minter = minter;
-        _captions = captions;
+        _showCaption = showCaption;
         _log = log;
         _ui = System.Windows.Threading.Dispatcher.CurrentDispatcher; // constructed on the UI thread
     }
@@ -519,13 +519,13 @@ public sealed class GeminiSelfTest
     private void Show(string text, double seconds)
     {
         _clearTimer?.Stop(); // a later step replaced the caption; its timer must not clear this one early
-        _captions.Show(text);
+        _showCaption(text);
         _clearTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(seconds) };
         _clearTimer.Tick += (_, _) =>
         {
             _clearTimer?.Stop();
             if (_running) return; // a later step replaced the caption; leave it be
-            _captions.Show(null);
+            _showCaption(null);
         };
         _clearTimer.Start();
     }

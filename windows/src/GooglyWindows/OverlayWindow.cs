@@ -5,6 +5,7 @@ using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Effects;
 using System.Windows.Media.Imaging;
@@ -35,18 +36,34 @@ public sealed class OverlayWindow : Window
     /// <summary>The cursor engine — the realtime host drives awake/mood/talk from M3.3 on.</summary>
     public CursorEngine Engine => _engine;
 
-    // Visual tree: root canvas → string → comet trail → transient effects → cursor → label bubble.
+    // Visual tree: root canvas → string → comet trail → transient effects → cursor → label bubble → speech cloud.
     private readonly Canvas _root = new();
     private readonly System.Windows.Shapes.Path _stringPath = new();
     private readonly System.Windows.Shapes.Path _trailPath = new();
     private readonly Canvas _effectsCanvas = new() { IsHitTestVisible = false };
-    private readonly Canvas _cursor = new();
+    private readonly Canvas _cursor = new() { IsHitTestVisible = false };
     private readonly Canvas _bodyHost = new();
     private readonly Border _labelBorder = new();
     private readonly TextBlock _labelText = new();
     private readonly ScaleTransform _labelScale = new(1, 1);
     private readonly TranslateTransform _labelPosition = new();
     private string? _lastLabelText;
+
+    // Speech cloud (M3.3): integrated curved tail + click/✕ dismissibility + surgical HTTRANSPARENT everywhere else.
+    private readonly Canvas _speechHolder = new();
+    private readonly System.Windows.Shapes.Path _speechCloudPath = new();
+    private readonly TextBlock _speechText = new();
+    private readonly Border _speechClose = new();
+    private readonly ScaleTransform _speechScale = new(1, 1);
+    private readonly TranslateTransform _speechPosition = new();
+    private readonly SpeechBubbleAnimator _speechAnim = new();
+    private string? _captionText;
+    private Sz _speechSize;
+    private SpeechPlacement? _lastSpeechPlacement;
+    private double _lastMeasuredScreenWidth;
+
+    private const int WmNcHitTest = 0x0084;
+    private static readonly IntPtr HtTransparent = new(-1);
 
     private readonly CometTrail _comet = new();
     private readonly CursorString _string = new();
@@ -75,6 +92,24 @@ public sealed class OverlayWindow : Window
     public string? TrailOverride { get; set; }
     public bool? ShowCursorOverride { get; set; }
     private bool ShowCursorEffective => ShowCursorOverride ?? _settings.ShowCursor;
+
+    /// <summary>Primary-screen bounding box of the thing Bluey is pointing at (DIPs), so his speech cloud sits above it.</summary>
+    public RectBox? SpeechTarget { get; set; }
+
+    /// <summary>Raised when the user clicks the speech cloud or its ✕ badge to dismiss it early.</summary>
+    public event Action? CaptionDismissed;
+
+    /// <summary>Primary screen size in DIPs.</summary>
+    public Sz ScreenBounds => new(
+        Math.Max(1, ActualWidth > 0 ? ActualWidth : SystemParameters.PrimaryScreenWidth),
+        Math.Max(1, ActualHeight > 0 ? ActualHeight : SystemParameters.PrimaryScreenHeight));
+
+    /// <summary>What Bluey is saying, displayed in his cursor-attached speech cloud.</summary>
+    public string? Caption
+    {
+        get => _captionText;
+        set => SetCaption(value);
+    }
 
     private (double side, bool glow, double dpi)? _builtArt;
 
@@ -117,7 +152,9 @@ public sealed class OverlayWindow : Window
         AllowsTransparency = true;
         Background = null;
         Focusable = false;
-        IsHitTestVisible = false; // managed-side: nothing here is clickable in M3.1
+        // Managed hit tests stay enabled ONLY for the speech cloud + ✕ badge; WndProc returns
+        // HTTRANSPARENT everywhere else so clicks behind the overlay always pass through.
+        IsHitTestVisible = true;
 
         Content = _root;
 
@@ -167,6 +204,8 @@ public sealed class OverlayWindow : Window
         _labelBorder.RenderTransform = new TransformGroup { Children = { _labelScale, _labelPosition } };
         _labelBorder.Visibility = Visibility.Collapsed;
         _root.Children.Add(_labelBorder);
+
+        InitSpeechCloud();
 
         _engine.OnLand += point =>
         {
@@ -223,6 +262,146 @@ public sealed class OverlayWindow : Window
         _root.InvalidateVisual();
     }
 
+    private void InitSpeechCloud()
+    {
+        var cloudFill = new LinearGradientBrush(
+            new GradientStopCollection
+            {
+                new(Colors.White, 0),
+                new(Color.FromRgb(0xEE, 0xF0, 0xFF), 1),
+            },
+            new Point(0, 0), new Point(0, 1));
+        cloudFill.Freeze();
+
+        _speechCloudPath.Fill = cloudFill;
+        _speechCloudPath.Stroke = Berry2Brush;
+        _speechCloudPath.StrokeThickness = 2.5;
+        _speechCloudPath.StrokeLineJoin = PenLineJoin.Round;
+        _speechCloudPath.Cursor = Cursors.Hand;
+        _speechCloudPath.Effect = new DropShadowEffect
+        {
+            Color = Color.FromArgb(0x66, 0, 0, 0),
+            BlurRadius = 14,
+            ShadowDepth = 3,
+            Opacity = 0.4,
+        };
+        _speechCloudPath.MouseLeftButtonDown += (_, e) =>
+        {
+            e.Handled = true;
+            DismissCaption();
+        };
+
+        _speechText.FontFamily = Fonts.Display;
+        _speechText.TextWrapping = TextWrapping.Wrap;
+        _speechText.TextAlignment = TextAlignment.Center;
+        _speechText.Foreground = new SolidColorBrush(Palette.Ink);
+        _speechText.Foreground.Freeze();
+        _speechText.IsHitTestVisible = false;
+        Canvas.SetLeft(_speechText, SpeechCloudLayout.PadX);
+        Canvas.SetTop(_speechText, SpeechCloudLayout.PadY);
+
+        _speechClose.Width = 22;
+        _speechClose.Height = 22;
+        _speechClose.CornerRadius = new CornerRadius(11);
+        _speechClose.Background = Brushes.White;
+        _speechClose.BorderBrush = Berry2Brush;
+        _speechClose.BorderThickness = new Thickness(1.5);
+        _speechClose.Opacity = 0.55;
+        _speechClose.Cursor = Cursors.Hand;
+        _speechClose.ToolTip = "Close";
+        _speechClose.Child = BuildCloseCrossGlyph();
+        _speechClose.MouseEnter += (_, _) => _speechClose.Opacity = 1.0;
+        _speechClose.MouseLeave += (_, _) => _speechClose.Opacity = 0.55;
+        _speechClose.MouseLeftButtonDown += (_, e) =>
+        {
+            e.Handled = true;
+            DismissCaption();
+        };
+
+        _speechHolder.RenderTransform = new TransformGroup { Children = { _speechScale, _speechPosition } };
+        _speechHolder.Visibility = Visibility.Collapsed;
+        _speechHolder.Opacity = 0;
+        _speechHolder.Children.Add(_speechCloudPath);
+        _speechHolder.Children.Add(_speechText);
+        _speechHolder.Children.Add(_speechClose);
+        _root.Children.Add(_speechHolder);
+    }
+
+    private void SetCaption(string? text)
+    {
+        var trimmed = string.IsNullOrWhiteSpace(text) ? null : text.Trim();
+        var bounds = ScreenBounds;
+        if (string.Equals(trimmed, _captionText, StringComparison.Ordinal) &&
+            Math.Abs(bounds.Width - _lastMeasuredScreenWidth) < 1)
+        {
+            return;
+        }
+
+        _captionText = trimmed;
+        if (trimmed is null)
+        {
+            _speechAnim.Hide(CurrentNow);
+            _root.InvalidateVisual();
+            return;
+        }
+
+        MeasureSpeechText(trimmed, bounds);
+        _speechAnim.Show(CurrentNow);
+        _root.InvalidateVisual();
+    }
+
+    private void DismissCaption()
+    {
+        SetCaption(null);
+        CaptionDismissed?.Invoke();
+    }
+
+    private void MeasureSpeechText(string text, Sz bounds)
+    {
+        _lastMeasuredScreenWidth = bounds.Width;
+        var length = text.Length;
+        var fontSize = CaptionGeometry.FontSizeFor(length);
+        var maxTextWidth = CaptionGeometry.TextWidthFor(length, bounds.Width);
+        _speechText.FontSize = fontSize;
+        _speechText.LineStackingStrategy = LineStackingStrategy.BlockLineHeight;
+        _speechText.LineHeight = fontSize + 1.5;
+        _speechText.MaxWidth = maxTextWidth;
+        _speechText.Width = double.NaN;
+        _speechText.Height = double.NaN;
+        _speechText.Text = text;
+        _speechText.Measure(new Size(maxTextWidth, double.PositiveInfinity));
+        var desired = _speechText.DesiredSize;
+        _speechSize = new Sz(
+            Math.Max(Math.Ceiling(desired.Width) + SpeechCloudLayout.PadX * 2, 70),
+            Math.Ceiling(desired.Height) + SpeechCloudLayout.PadY * 2);
+        _speechText.Width = _speechSize.Width - SpeechCloudLayout.PadX * 2;
+        _speechText.Height = _speechSize.Height - SpeechCloudLayout.PadY * 2;
+    }
+
+    private static Canvas BuildCloseCrossGlyph()
+    {
+        var glyph = new Canvas
+        {
+            Width = 8,
+            Height = 8,
+            IsHitTestVisible = false,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        foreach (var (x1, y1, x2, y2) in new[] { (1.0, 1.0, 7.0, 7.0), (7.0, 1.0, 1.0, 7.0) })
+        {
+            glyph.Children.Add(new Line
+            {
+                X1 = x1, Y1 = y1, X2 = x2, Y2 = y2,
+                Stroke = Berry2Brush,
+                StrokeThickness = 1.6,
+                StrokeStartLineCap = PenLineCap.Round,
+                StrokeEndLineCap = PenLineCap.Round,
+            });
+        }
+        return glyph;
+    }
+
     /// <summary>Captures the overlay onto a dark-grey background (+ optional target box) for automated/demo review.</summary>
     public void SaveSnapshot(string path, Rect? demoTarget = null)
     {
@@ -231,6 +410,10 @@ public sealed class OverlayWindow : Window
         if (width <= 1 || height <= 1) return;
 
         var fullRect = new Rect(0, 0, width, height);
+        _root.Measure(new Size(width, height));
+        _root.Arrange(fullRect);
+        _root.UpdateLayout();
+
         var visual = new DrawingVisual();
         using (var dc = visual.RenderOpen())
         {
@@ -297,16 +480,54 @@ public sealed class OverlayWindow : Window
     protected override void OnSourceInitialized(EventArgs e)
     {
         base.OnSourceInitialized(e);
-        // Click-through at the OS level for the whole window (nothing on the overlay is
-        // interactive in M3.1 — the caption bubble keeps its own window). M3.3 replaces
-        // this with the surgical hit-test hook when the bubble moves in.
+        // No WS_EX_TRANSPARENT here so WM_NCHITTEST fires selectively for the speech cloud + ✕ badge;
+        // everywhere else WndProc returns HTTRANSPARENT so clicks behind the overlay pass straight through.
         const int gwlExStyle = -20;
         const int wsExToolWindow = 0x00000080;
         const int wsExNoActivate = 0x08000000;
-        const int wsExTransparent = 0x00000020;
-        var hwnd = new System.Windows.Interop.WindowInteropHelper(this).Handle;
+        var hwnd = new WindowInteropHelper(this).Handle;
         _ = SetWindowLong(hwnd, gwlExStyle,
-            GetWindowLong(hwnd, gwlExStyle) | wsExToolWindow | wsExNoActivate | wsExTransparent);
+            GetWindowLong(hwnd, gwlExStyle) | wsExToolWindow | wsExNoActivate);
+        HwndSource.FromHwnd(hwnd)?.AddHook(WndProc);
+    }
+
+    private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+    {
+        if (msg != WmNcHitTest) return IntPtr.Zero;
+        if (_speechHolder.Visibility != Visibility.Visible || _speechHolder.Opacity <= 0.01)
+        {
+            handled = true;
+            return HtTransparent;
+        }
+
+        var x = (short)((long)lParam & 0xFFFF);
+        var y = (short)(((long)lParam >> 16) & 0xFFFF);
+        try
+        {
+            if (!IsSpeechHit(PointFromScreen(new Point(x, y))))
+            {
+                handled = true;
+                return HtTransparent;
+            }
+        }
+        catch (InvalidOperationException)
+        {
+            handled = true;
+            return HtTransparent;
+        }
+        return IntPtr.Zero;
+    }
+
+    private bool IsSpeechHit(Point point)
+    {
+        var visual = VisualTreeHelper.HitTest(this, point)?.VisualHit;
+        while (visual is not null)
+        {
+            if (ReferenceEquals(visual, _speechCloudPath) || ReferenceEquals(visual, _speechClose))
+                return true;
+            visual = VisualTreeHelper.GetParent(visual);
+        }
+        return false;
     }
 
     [DllImport("user32.dll")]
@@ -614,6 +835,120 @@ public sealed class OverlayWindow : Window
         RenderTrail(now, speed, visible, trailMode);
         RenderString(now, dt, bounds, visible, trailMode);
         RenderEffectsAndBubble(now, bounds);
+        RenderSpeechCloud(now, dt, bounds);
+    }
+
+    private void RenderSpeechCloud(double now, double dt, Sz bounds)
+    {
+        var state = _speechAnim.Step(now, dt);
+        if (!state.Visible || _speechSize.Width <= 0 || _speechSize.Height <= 0)
+        {
+            if (_speechHolder.Visibility != Visibility.Collapsed)
+                _speechHolder.Visibility = Visibility.Collapsed;
+            _speechHolder.Opacity = 0;
+            return;
+        }
+
+        if (_captionText is not null && Math.Abs(bounds.Width - _lastMeasuredScreenWidth) >= 1)
+            MeasureSpeechText(_captionText, bounds);
+
+        var pointing = _engine.Opacity > 0.1 && !_engine.IsHome;
+        var placement = SpeechCloudLayout.Place(
+            _speechSize.Width,
+            _speechSize.Height,
+            bounds,
+            pointing,
+            _engine.Tip,
+            _engine.Size,
+            _settings.PhonePosition,
+            SpeechTarget,
+            state.Age);
+
+        _speechHolder.Width = placement.Width;
+        _speechHolder.Height = placement.Height;
+        _speechHolder.Opacity = state.Opacity;
+        _speechHolder.Visibility = Visibility.Visible;
+
+        _speechScale.CenterX = placement.Width / 2;
+        _speechScale.CenterY = placement.Height / 2;
+        _speechScale.ScaleX = state.Scale;
+        _speechScale.ScaleY = state.Scale;
+        _speechPosition.X = placement.Origin.X;
+        _speechPosition.Y = placement.Origin.Y;
+
+        Canvas.SetLeft(_speechClose, placement.Width - 15);
+        Canvas.SetTop(_speechClose, -7);
+
+        if (_lastSpeechPlacement is not { } last ||
+            Math.Abs(last.Width - placement.Width) > 0.05 ||
+            Math.Abs(last.Height - placement.Height) > 0.05 ||
+            last.TailUp != placement.TailUp ||
+            Math.Abs(last.BaseX - placement.BaseX) > 0.05 ||
+            Math.Abs(last.TipX - placement.TipX) > 0.05)
+        {
+            _lastSpeechPlacement = placement;
+            _speechCloudPath.Data = BuildSpeechCloudGeometry(placement);
+        }
+    }
+
+    private static StreamGeometry BuildSpeechCloudGeometry(SpeechPlacement p)
+    {
+        var w = p.Width;
+        var h = p.Height;
+        var r = p.CornerRadius;
+        var baseX = p.BaseX;
+        var half = p.TailHalf;
+        var tipX = p.TipX;
+        var tipY = p.TailUp ? -p.TailLength : h + p.TailLength;
+
+        var g = new StreamGeometry();
+        using (var ctx = g.Open())
+        {
+            ctx.BeginFigure(new Point(r, 0), isFilled: true, isClosed: true);
+            if (p.TailUp)
+            {
+                ctx.LineTo(new Point(baseX - half, 0), isStroked: true, isSmoothJoin: false);
+                ctx.BezierTo(
+                    new Point(baseX - half * 0.3, 0),
+                    new Point(tipX - 1, tipY * 0.5),
+                    new Point(tipX, tipY),
+                    isStroked: true, isSmoothJoin: true);
+                ctx.BezierTo(
+                    new Point(tipX + 2, tipY * 0.45),
+                    new Point(baseX + half * 0.4, 0),
+                    new Point(baseX + half, 0),
+                    isStroked: true, isSmoothJoin: true);
+            }
+            ctx.LineTo(new Point(w - r, 0), isStroked: true, isSmoothJoin: false);
+            if (r > 0)
+                ctx.ArcTo(new Point(w, r), new Size(r, r), 0, false, SweepDirection.Clockwise, true, false);
+            ctx.LineTo(new Point(w, h - r), isStroked: true, isSmoothJoin: false);
+            if (r > 0)
+                ctx.ArcTo(new Point(w - r, h), new Size(r, r), 0, false, SweepDirection.Clockwise, true, false);
+
+            if (!p.TailUp)
+            {
+                ctx.LineTo(new Point(baseX + half, h), isStroked: true, isSmoothJoin: false);
+                ctx.BezierTo(
+                    new Point(baseX + half * 0.3, h),
+                    new Point(tipX + 1, h + p.TailLength * 0.5),
+                    new Point(tipX, tipY),
+                    isStroked: true, isSmoothJoin: true);
+                ctx.BezierTo(
+                    new Point(tipX - 2, h + p.TailLength * 0.45),
+                    new Point(baseX - half * 0.4, h),
+                    new Point(baseX - half, h),
+                    isStroked: true, isSmoothJoin: true);
+            }
+            ctx.LineTo(new Point(r, h), isStroked: true, isSmoothJoin: false);
+            if (r > 0)
+                ctx.ArcTo(new Point(0, h - r), new Size(r, r), 0, false, SweepDirection.Clockwise, true, false);
+            ctx.LineTo(new Point(0, r), isStroked: true, isSmoothJoin: false);
+            if (r > 0)
+                ctx.ArcTo(new Point(r, 0), new Size(r, r), 0, false, SweepDirection.Clockwise, true, false);
+        }
+        g.Freeze();
+        return g;
     }
 
     private void RenderTrail(double now, double speed, bool visible, string trailMode)

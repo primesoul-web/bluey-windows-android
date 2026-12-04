@@ -23,6 +23,16 @@ public static class CaptionGeometry
     /// <summary>Display font sized by length, as on the Mac: 21 / 19 / 17 DIPs.</summary>
     public static double FontSizeFor(int length) => length <= 50 ? 21 : length <= 110 ? 19 : 17;
 
+    /// <summary>How long a finished reply stays up so the user can read it:
+    /// <c>clamp(2.8, 1.2 + words · 0.32, 12) + 3</c> seconds (v0.3.5 clamp order fix).</summary>
+    public static double ReadTimeSeconds(string? text)
+    {
+        var words = string.IsNullOrEmpty(text)
+            ? 0.0
+            : text.Split(' ', StringSplitOptions.RemoveEmptyEntries).Length;
+        return Math.Clamp(1.2 + words * 0.32, 2.8, 12) + 3;
+    }
+
     /// <summary>The text's wrap width: max(240, √len·50), clamped to 580 and half the
     /// work area (never below 240 even on narrow screens).</summary>
     public static double TextWidthFor(int length, double workWidth) =>
