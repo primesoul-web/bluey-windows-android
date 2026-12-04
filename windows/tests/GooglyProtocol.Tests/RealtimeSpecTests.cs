@@ -64,6 +64,7 @@ public class RealtimeSpecTests
         Assert.Contains("holds the phone screen", RealtimeSpec.ToolGuide);
         Assert.Contains("call the tool FIRST with no words before it", RealtimeSpec.ToolGuide);
         Assert.Contains("ends with \"doing some research…\"", RealtimeSpec.ToolGuide);
+        Assert.Contains("always answer in English", RealtimeSpec.ToolGuide);
         Assert.DoesNotContain("Mac", RealtimeSpec.ToolGuide);
     }
 

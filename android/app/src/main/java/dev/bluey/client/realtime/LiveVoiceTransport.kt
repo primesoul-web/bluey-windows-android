@@ -35,12 +35,8 @@ class OkHttpTransport(
     private val endpoint: String =
         "wss://generativelanguage.googleapis.com/ws/" +
             "google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained",
+    private val onLog: ((String) -> Unit)? = null,
 ) : RealtimeTransport {
-
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .pingInterval(20, TimeUnit.SECONDS) // keeps long sessions alive through NATs
-        .build()
 
     private var socket: WebSocket? = null
 
@@ -48,7 +44,11 @@ class OkHttpTransport(
         val request = Request.Builder()
             .url("$endpoint?access_token=${URLEncoder.encode(token, "UTF-8")}")
             .build()
-        socket = client.newWebSocket(request, object : WebSocketListener() {
+        socket = sharedClient.newWebSocket(request, object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                onLog?.invoke("ws open (${response.code})")
+            }
+
             override fun onMessage(webSocket: WebSocket, text: String) = onEvent(text).let { }
 
             // The Live API server delivers its JSON as BINARY frames (found on the wire
@@ -63,9 +63,19 @@ class OkHttpTransport(
                 binaryFrameAsJson(bytes.toByteArray())?.let(onEvent)
             }
 
-            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) = onClosed().let { }
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                onLog?.invoke("ws closing $code $reason")
+            }
 
-            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = onClosed().let { }
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                onLog?.invoke("ws failure: ${t.message} (${response?.code})")
+                onClosed()
+            }
+
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                onLog?.invoke("ws closed $code $reason")
+                onClosed()
+            }
         })
     }
 
@@ -77,6 +87,11 @@ class OkHttpTransport(
     }
 
     companion object {
+        private val sharedClient = OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .pingInterval(20, TimeUnit.SECONDS) // keeps long sessions alive through NATs
+            .build()
+
         /** A binary frame decoded as JSON text, or null when the bytes aren't a JSON
          * object (the model's audio). Exposed for unit tests; brace-flanked audio noise
          * that slips through is dropped safely by RealtimeEvents.parse's Ignored path. */

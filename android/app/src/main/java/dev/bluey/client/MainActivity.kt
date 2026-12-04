@@ -96,7 +96,7 @@ class MainActivity : ComponentActivity() {
 
         live = LiveVoice(
             scope = appScope,
-            makeTransport = { OkHttpTransport() },
+            makeTransport = { OkHttpTransport(onLog = { android.util.Log.i("BlueyLive", it) }) },
             mic = MicStreamer(appScope),
             chirps = ChirpPlayer(appScope),
             volumePersistence = prefsVolume(),
@@ -155,6 +155,7 @@ class MainActivity : ComponentActivity() {
                 done(reply?.text ?: "The PC didn't answer.", reply?.image)
             }
         }
+        live.onLog = { android.util.Log.i("BlueyLive", it) }
         live.onSessionStart = {
             store.start()
             live.recorder.start(store.current?.id ?: "")

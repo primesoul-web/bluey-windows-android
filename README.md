@@ -32,7 +32,7 @@ The PC listens on **TCP 51826** and advertises `_googly._tcp` over mDNS. The tra
 - [x] Step 2 — repo skeleton, parity contract, wire-protocol spec, CI
 - [x] M1 — protocol + pairing (NDJSON codec on both platforms, mDNS advertise/browse, hello/face streams, throttling, tray skeleton, PairingView)
 - [x] M2 — realtime voice + character (Gemini Live API: ephemeral-token minting, WSS client, hold-to-ask, chirp synthesis, FaceView, sessions) + connection hardening from the first hardware test (fixed port 51826, typed PC addresses for USB tethering, phone-side error surfacing)
-- [ ] M3 — pointing + overlay + research card (M3.1–M3.3 overlay, flights/trails & pointing/speech-cloud done in `0.4.5`; M3.4–M3.5 next)
+- [ ] M3 — pointing + overlay + research card (M3.1–M3.3 overlay, flights/trails & pointing/speech-cloud + cold-start/silent-hold voice fixes done in `0.4.6`; M3.4–M3.5 next)
 - [ ] M4 — computer control
 - [ ] M5 — meeting notes
 - [ ] M6 — polish + release

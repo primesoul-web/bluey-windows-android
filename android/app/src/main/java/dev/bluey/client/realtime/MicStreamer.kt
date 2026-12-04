@@ -30,6 +30,7 @@ class MicStreamer(private val scope: CoroutineScope) : MicSource {
     private var job: Job? = null
 
     override val active: Boolean get() = job?.isActive == true
+    override val supportsPcmEnergy: Boolean get() = true
 
     @SuppressLint("MissingPermission") // LiveVoice asks for RECORD_AUDIO before starting
     override fun start() {

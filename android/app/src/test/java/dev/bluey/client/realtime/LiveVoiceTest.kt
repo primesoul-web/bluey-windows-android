@@ -62,7 +62,9 @@ class LiveVoiceTest {
         fun sentText(part: String) = sent.filter { it.contains("\"$part\"") }
     }
 
-    private class FakeMic : MicSource {
+    private class FakeMic(
+        override val supportsPcmEnergy: Boolean = false,
+    ) : MicSource {
         var started = 0
         var stopped = 0
         override var onChunk: ((ShortArray, Int) -> Unit)? = null
@@ -978,5 +980,95 @@ class LiveVoiceTest {
         }
         // The cap fired at t=120 s and the trickle's later words are a canceled tail.
         assertEquals(LiveVoice.State.Listening, live.state)
+    }
+
+    @Test
+    fun `holding while asleep and releasing before setupComplete still sends paired activityStart before audio and activityEnd`() = runTest {
+        val live = build()
+
+        live.beginAsk() // held while Asleep
+        mic.speak("FIRST_WORD") // spoken before token/setupComplete arrives
+        live.endAsk() // released before setupComplete
+        pump()
+
+        // Must never emit an unpaired activityEnd before setupComplete.
+        assertEquals(0, transport.sentText("activityEnd").size)
+
+        transport.ready()
+        pump()
+
+        val startIdx = transport.sent.indexOfFirst { it.contains("activityStart") }
+        val audioIdx = transport.sent.indexOfFirst { it.contains("FIRST_WORD") }
+        val endIdx = transport.sent.indexOfFirst { it.contains("activityEnd") }
+        assertTrue("Expected activityStart before audio and activityEnd, got: ${transport.sent}",
+            startIdx >= 0 && audioIdx > startIdx && endIdx > audioIdx)
+        assertEquals(LiveVoice.State.Thinking, live.state)
+    }
+
+    @Test
+    fun `a silent hold on a real PCM mic skips sending a turn and returns to listening`() = runTest {
+        mic = FakeMic(supportsPcmEnergy = true)
+        val captions = mutableListOf<Pair<String, Boolean>>()
+        val live = build()
+        live.onCaption = { text, done -> captions.add(text to done) }
+        live.wake()
+        transport.ready()
+        transport.sent.clear()
+
+        val silentPcm = ShortArray(2400) { 12 } // low ambient noise floor, far below speech
+        live.beginAsk()
+        mic.onChunk?.invoke(silentPcm, silentPcm.size)
+        mic.speak("SILENT_1")
+        pump()
+        mic.onChunk?.invoke(silentPcm, silentPcm.size)
+        mic.speak("SILENT_2")
+        pump()
+        live.endAsk()
+        pump()
+
+        assertEquals(0, transport.sentText("activityStart").size)
+        assertEquals(0, transport.sentText("activityEnd").size)
+        assertEquals(LiveVoice.State.Listening, live.state)
+    }
+
+    @Test
+    fun `speaking after quiet room chunks during a hold opens activity with preroll and sends activityEnd`() = runTest {
+        mic = FakeMic(supportsPcmEnergy = true)
+        val live = build()
+        live.wake()
+        transport.ready()
+        transport.sent.clear()
+
+        val silentPcm = ShortArray(2400) { 10 }
+        val voicePcm = ShortArray(2400) { 1500 }
+
+        live.beginAsk()
+        mic.onChunk?.invoke(silentPcm, silentPcm.size)
+        mic.speak("PRE_ROLL")
+        pump()
+        assertEquals(0, transport.sentText("activityStart").size)
+
+        mic.onChunk?.invoke(voicePcm, voicePcm.size)
+        mic.speak("SPOKEN_WORD")
+        pump()
+        live.endAsk()
+        pump()
+
+        val startIdx = transport.sent.indexOfFirst { it.contains("activityStart") }
+        val preIdx = transport.sent.indexOfFirst { it.contains("PRE_ROLL") }
+        val wordIdx = transport.sent.indexOfFirst { it.contains("SPOKEN_WORD") }
+        val endIdx = transport.sent.indexOfFirst { it.contains("activityEnd") }
+        assertTrue(startIdx >= 0 && preIdx > startIdx && wordIdx > preIdx && endIdx > wordIdx)
+        assertEquals(LiveVoice.State.Thinking, live.state)
+    }
+
+    @Test
+    fun `SpeechDetector rejects room noise and accepts speech levels`() {
+        val silence = ShortArray(2400) { 0 }
+        val roomNoise = ShortArray(2400) { 80 }
+        val quietSpeech = ShortArray(2400) { if (it % 2 == 0) 400 else -400 }
+        assertFalse(SpeechDetector.hasSpeech(silence, silence.size))
+        assertFalse(SpeechDetector.hasSpeech(roomNoise, roomNoise.size))
+        assertTrue(SpeechDetector.hasSpeech(quietSpeech, quietSpeech.size))
     }
 }

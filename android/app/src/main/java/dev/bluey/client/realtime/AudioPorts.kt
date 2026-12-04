@@ -7,6 +7,10 @@ package dev.bluey.client.realtime
 interface MicSource {
     val active: Boolean
 
+    /** True for real PCM mics ([MicStreamer]) that continuously deliver sample arrays to
+     *  [onChunk], enabling energy-gated activity opening without losing unit-test behavior. */
+    val supportsPcmEnergy: Boolean get() = false
+
     /** Raw PCM16 chunks as they were spoken. */
     var onChunk: ((ShortArray, Int) -> Unit)?
 

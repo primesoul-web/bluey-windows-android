@@ -68,7 +68,10 @@ public static class RealtimeSpec
         "Research: when answering well needs facts you're not sure of, anything recent, or details from the web, use " +
         "web_research. In that one response: point at the relevant thing on screen if there is one, write one short " +
         "line that ends with \"doing some research…\", then call web_research. The report appears in a card on the " +
-        "screen; afterwards reply with just one short takeaway line.";
+        "screen; afterwards reply with just one short takeaway line.\n\n" +
+        "Language: always answer in English unless the user clearly speaks to you in another language. Never switch " +
+        "languages on silence or background noise — if you only hear silence or noise with no question, say briefly " +
+        "in English like \"Didn't catch that.\"";
 
     /// <summary>Only included while "Let Him Use the Computer" is on.</summary>
     public const string ComputerGuide =

@@ -860,3 +860,17 @@ cursor onto one topmost overlay window:
 Tests after edits: `61/61` protocol fixtures, `183/183` .NET tests (8 new `PointingMathTests`),
 `155/155` Android unit tests, and visual PNG verification (`m33_bubble_top.png`,
 `m33_bubble_middle.png`, `m33_bubble_home.png`). Pending M3.3 hardware gate before M3.4.
+
+## v0.4.6 — cold-start hold-to-ask + silent-hold language fixes
+
+Fixed two live-voice issues observed in `%APPDATA%\Googly\log.txt` during the M3.3 hardware test:
+
+- **Cold-start hold-to-ask stalling (`LiveVoice.kt`, `AudioPorts.kt`, `MicStreamer.kt`):**
+  - Holding while `Asleep` or `Waking` previously skipped `activityStart`, wiped pre-mint mic chunks on `connect()`, and queued an unpaired `activityEnd` before `setupComplete`. `LiveVoice` now buffers held pre-ready audio chunks (`heldAudioQueue`, up to 100 chunks) and emits `activityStart -> held audio -> activityEnd` cleanly once `setupComplete` lands.
+  - Non-reply frames (`SetupComplete`, `UserTranscript`, `Ignored`) no longer postpone `THINK_TIMEOUT_MS`; only model output/tool requests extend the 20 s recovery timer.
+  - Shared one `OkHttpClient` across sessions in `LiveVoiceTransport.kt` with WebSocket lifecycle logging (`BlueyLive`).
+- **Silent holds answering in Spanish (`LiveVoice.kt`, `RealtimeSpec.cs`):**
+  - Added `SpeechDetector` (`MIN_RMS = 90.0`, `MIN_PEAK = 350`) gated by `MicSource.supportsPcmEnergy` so holding silently on real mic hardware skips sending `activityStart`/`activityEnd` and returns smoothly to `Listening`, while preserving speech onset via a 4-chunk pre-roll buffer.
+  - Added an explicit English + silence-fallback instruction to `RealtimeSpec.ToolGuide`.
+
+Tests after edits: `61/61` protocol fixtures, `183/183` .NET tests, `159/159` Android unit tests (4 new `LiveVoiceTest` cases).

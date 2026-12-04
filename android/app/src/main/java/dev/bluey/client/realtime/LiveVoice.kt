@@ -4,6 +4,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.util.concurrent.ConcurrentLinkedQueue
+import kotlin.math.abs
+import kotlin.math.sqrt
 
 /**
  * A live session with the Gemini Live API, running on the phone. Once he's awake the
@@ -98,6 +101,13 @@ class LiveVoice(
     /** The locked session is live: nothing but the setup goes on the wire before this. */
     private var sessionReady = false
     private val pendingSends = mutableListOf<String>()
+    private val pendingChunkSpeech = ConcurrentLinkedQueue<Boolean>()
+    private val heldAudioQueue = ArrayDeque<String>()
+    private var pcmMode = mic.supportsPcmEnergy
+    private var heldChunkCount = 0
+    private var heldSpeechDetected = false
+    private var activityOpen = false
+    var onLog: ((String) -> Unit)? = null
 
     /** Connects/mints that failed in a row without a setupComplete between them.
      * Three in a row means something's properly wrong — tell the user instead of
@@ -155,9 +165,12 @@ class LiveVoice(
     private var heardSinceAsk = true
 
     init {
-        mic.onChunk = { samples, count -> recorder.append(samples, count) }
+        mic.onChunk = { samples, count ->
+            recorder.append(samples, count)
+            pendingChunkSpeech.add(SpeechDetector.hasSpeech(samples, count))
+        }
         mic.onAudioBase64 { base64 ->
-            scope.launch { send(RealtimeEvents.audioChunk(base64)) }
+            scope.launch { onMicAudio(base64) }
         }
     }
 
@@ -314,6 +327,12 @@ class LiveVoice(
         transport = null
         sessionReady = false
         pendingSends.clear()
+        pendingChunkSpeech.clear()
+        heldAudioQueue.clear()
+        pcmMode = mic.supportsPcmEnergy
+        heldChunkCount = 0
+        heldSpeechDetected = false
+        activityOpen = false
         stopAudio()
         transcript = ""
         responseActive = false
@@ -346,13 +365,19 @@ class LiveVoice(
     /** You pressed and held the screen: what you say now is the question. */
     fun beginAsk() {
         holding = true
+        askWhenReady = false
+        heldChunkCount = 0
+        heldSpeechDetected = false
+        heldAudioQueue.clear()
         replyCanceled = false // a new question is coming; deltas are welcome again
         onCaption?.invoke("", false) // clears his last bubble
         if (state == State.Asleep) {
             wake()
             return
         }
-        if (transport != null) send(RealtimeEvents.activityStart) // queues until the wire is live
+        // Only open activity eagerly if we haven't switched into real PCM noise gating
+        // (keeps FakeMic unit tests synchronous) — otherwise open the instant speech begins.
+        if (sessionReady && !pcmMode) openHeldActivityWithPreroll()
         // Thinking included (v0.3.7): holding while he's (possibly hung) thinking
         // shows the all-ears face instead of a button that seems dead.
         if (state == State.Listening || state == State.Speaking || state == State.Thinking) setState(State.Asking)
@@ -362,15 +387,38 @@ class LiveVoice(
     fun endAsk() {
         if (!holding) return
         holding = false
-        if (transport == null || state == State.Waking) {
+        if (isSilentHold()) {
+            skipSilentHold()
+            return
+        }
+        if (!sessionReady) {
             askWhenReady = true
+            if (transport != null && state != State.Waking) enterThinkingForPendingAsk()
             return
         }
         ask()
     }
 
-    private fun ask() {
+    private fun isSilentHold(): Boolean = heldChunkCount > 0 && !heldSpeechDetected
+
+    private fun skipSilentHold() {
+        onLog?.invoke("silent hold skipped ($heldChunkCount chunks, no speech)")
         askWhenReady = false
+        heldAudioQueue.clear()
+        heldChunkCount = 0
+        if (activityOpen && sessionReady) {
+            transport?.send(RealtimeEvents.activityEnd)
+            activityOpen = false
+        }
+        if (state == State.Asking) setState(State.Listening)
+    }
+
+    private fun enterThinkingForPendingAsk() {
+        beginThinkingState()
+        armSilenceWatchdog()
+    }
+
+    private fun beginThinkingState() {
         replyCanceled = false
         streamOpen = true // a reply is owed from here to its TurnComplete
         setState(State.Thinking)
@@ -379,9 +427,61 @@ class LiveVoice(
         responseActive = true
         transcript = ""
         chirpedThisResponse = false
-        // Close off what you just said (it may still be mid-sentence) and ask for a reply.
+    }
+
+    private fun ask() {
+        askWhenReady = false
+        beginThinkingState()
+        // Always ensure activityStart preceded any spoken audio and activityEnd closes it.
+        if (!activityOpen) openHeldActivityWithPreroll()
         send(RealtimeEvents.activityEnd)
+        activityOpen = false
+        heldAudioQueue.clear()
+        onLog?.invoke("ask sent (activityEnd)")
         armSilenceWatchdog()
+    }
+
+    private fun openHeldActivityWithPreroll() {
+        if (!sessionReady || activityOpen) return
+        onLog?.invoke("activityStart (preroll=${heldAudioQueue.size})")
+        transport?.send(RealtimeEvents.activityStart)
+        activityOpen = true
+        while (heldAudioQueue.isNotEmpty()) {
+            transport?.send(RealtimeEvents.audioChunk(heldAudioQueue.removeFirst()))
+        }
+    }
+
+    private fun queueHeldAudio(base64: String, maxChunks: Int = MAX_PREREADY_CHUNKS) {
+        if (heldAudioQueue.size >= maxChunks) heldAudioQueue.removeFirst()
+        heldAudioQueue.addLast(base64)
+    }
+
+    private fun onMicAudio(base64: String) {
+        val speech = pendingChunkSpeech.poll()
+        if (speech != null) pcmMode = true
+        val isSpeech = speech ?: true
+        if (!wantAwake) return
+
+        if (holding || askWhenReady) {
+            if (speech != null) heldChunkCount++
+            if (isSpeech) heldSpeechDetected = true
+
+            if (!sessionReady) {
+                if (holding) queueHeldAudio(base64)
+                return
+            }
+
+            if (heldSpeechDetected || !pcmMode) {
+                if (!activityOpen) openHeldActivityWithPreroll()
+                transport?.send(RealtimeEvents.audioChunk(base64))
+            } else {
+                queueHeldAudio(base64, maxChunks = MAX_PREROLL_CHUNKS)
+            }
+            return
+        }
+
+        if (!sessionReady) return
+        transport?.send(RealtimeEvents.audioChunk(base64))
     }
 
     // MARK: Connection
@@ -390,7 +490,9 @@ class LiveVoice(
         val fresh = makeTransport()
         transport = fresh
         sessionReady = false
+        activityOpen = false
         pendingSends.clear()
+        onLog?.invoke("connecting ws (reconnecting=$reconnecting, holding=$holding, askWhenReady=$askWhenReady)")
         fresh.connect(
             token,
             onEvent = { text -> scope.launch { handle(text) } },
@@ -403,11 +505,22 @@ class LiveVoice(
             // Exactly like the original's connect(): with the token in hand he's up —
             // mic on (it's been running since wake), session started, a chirp, and
             // listening — without waiting for the server to acknowledge the setup.
-            // Audio and activity signals spoken meanwhile queue and flush on
-            // setupComplete; a connection that dies instead hits the strike counter.
+            // Pre-setup held turns buffer safely until setupComplete, when activityStart +
+            // held audio + activityEnd flush in exact protocol order.
             onSessionStart?.invoke()
             chirp(syllables = 2)
-            if (askWhenReady) ask() else setState(if (holding) State.Asking else State.Listening)
+            when {
+                askWhenReady -> {
+                    if (isSilentHold()) {
+                        skipSilentHold()
+                        setState(State.Listening)
+                    } else {
+                        enterThinkingForPendingAsk()
+                    }
+                }
+                holding -> setState(State.Asking)
+                else -> setState(State.Listening)
+            }
         }
     }
 
@@ -415,6 +528,7 @@ class LiveVoice(
      * connections already came up at connect() time (like the original — mic, chirp,
      * listening); reconnects remind him what was said. */
     private fun onSessionReady() {
+        onLog?.invoke("setupComplete (reconnecting=$reconnecting, holding=$holding, askWhenReady=$askWhenReady, buffered=${heldAudioQueue.size})")
         sessionReady = true
         consecutiveFailures = 0
         flushPending()
@@ -423,7 +537,22 @@ class LiveVoice(
             reconnecting = false
             val context = resumeContext?.invoke()
             if (!context.isNullOrEmpty()) send(RealtimeEvents.contextReplay(context))
-            if (askWhenReady) ask() else setState(if (holding) State.Asking else State.Listening)
+        }
+        when {
+            askWhenReady -> {
+                if (isSilentHold()) {
+                    skipSilentHold()
+                    setState(State.Listening)
+                } else {
+                    heardSinceAsk = true // start the 20 s answer timer from when the queued ask hits the wire
+                    ask()
+                }
+            }
+            holding -> {
+                if (!pcmMode || heldSpeechDetected) openHeldActivityWithPreroll()
+                if (state != State.Asking) setState(State.Asking)
+            }
+            state == State.Waking -> setState(State.Listening)
         }
     }
 
@@ -454,8 +583,10 @@ class LiveVoice(
     }
 
     private fun onTransportClosed() {
+        onLog?.invoke("transport closed (wantAwake=$wantAwake, failures=${consecutiveFailures + 1})")
         transport = null
         sessionReady = false
+        activityOpen = false
         responseActive = false
         toolsRunning = 0
         standDownSilenceWatchdog()
@@ -488,7 +619,7 @@ class LiveVoice(
         val serial = ++wakeSerial
         scope.launch {
             delay(WAKE_TIMEOUT_MS)
-            if (wakeSerial == serial && state == State.Waking && wantAwake) {
+            if (wakeSerial == serial && !sessionReady && wantAwake) {
                 giveUp("I can't reach Gemini — it's taking too long. Check that the PC is on and online, then hold the screen to try again.")
             }
         }
@@ -534,15 +665,19 @@ class LiveVoice(
      * leaves sends "succeeding" into the void). Tear it down and mint a fresh one —
      * the cure every time, per the logs — instead of leaving him stuck thinking. */
     private fun recoverDeadSession() {
+        onLog?.invoke("silence watchdog recovering dead session")
         thinkArmed = false
         heardSinceAsk = true
         consecutiveFailures = 0
         transport?.close()
         transport = null
         sessionReady = false
+        activityOpen = false
         responseActive = false
         toolsRunning = 0
         pendingSends.clear()
+        heldAudioQueue.clear()
+        askWhenReady = false
         transcript = ""
         setState(State.Waking) // honest: a fresh session is being minted right now
         onCaption?.invoke(LOST_SESSION_MESSAGE, true)
@@ -577,19 +712,12 @@ class LiveVoice(
     // MARK: Events
 
     private fun handle(text: String) {
-        // Any word from the server is proof of life. While an exchange is still open
-        // — an answer expected, streaming, or owed after tool results went back — the
-        // deadline merely moves forward (checked here, on the state the exchange is
-        // in as this event arrives). Events that CLOSE an exchange — a completed
-        // turn, an interrupted one — stand the clock down themselves below, and so
-        // does the PC's tool turn (no server words arrive while its tools run; the
-        // clock re-arms when the results go back — runTools).
-        if ((responseActive || awaitingQuestion) && toolsRunning == 0) refreshSilenceWatchdog()
-        else standDownSilenceWatchdog()
         when (val event = RealtimeEvents.parse(text)) {
             RealtimeEvents.Event.SetupComplete -> onSessionReady()
 
             is RealtimeEvents.Event.TextDelta -> {
+                if ((responseActive || awaitingQuestion) && toolsRunning == 0) refreshSilenceWatchdog()
+                else standDownSilenceWatchdog()
                 // A delta landing while you hold is the tail of the reply you just cut
                 // off — the bubble was cleared for your question, and stale words
                 // must not re-fill it (the mid-answer fragment that flashed on
@@ -617,6 +745,10 @@ class LiveVoice(
             }
 
             is RealtimeEvents.Event.UserTranscript -> {
+                if (holding || askWhenReady) {
+                    heldSpeechDetected = true
+                    if (holding && sessionReady && !activityOpen) openHeldActivityWithPreroll()
+                }
                 if (!turnAnnounced) {
                     turnAnnounced = true
                     onUserTurn?.invoke(currentTurnId(), holding || awaitingQuestion)
@@ -795,11 +927,36 @@ class LiveVoice(
          * far sooner via its deltas). */
         const val THINK_CAP_MS = 60_000L
         const val SPEAK_CAP_MS = 120_000L
+        const val MAX_PREREADY_CHUNKS = 100
+        const val MAX_PREROLL_CHUNKS = 4
     }
 
     private fun chirp(syllables: Int) {
         chirps.play(ChirpSynth.synthesize(syllables), volume.toFloat()) {
             scope.launch { finishIfQuiet() }
         }
+    }
+}
+
+/**
+ * Simple energy detector on 16 kHz PCM16 mic chunks so an accidental/empty hold
+ * (room silence only) doesn't trigger a hallucinated response in another language.
+ */
+object SpeechDetector {
+    const val MIN_RMS = 90.0
+    const val MIN_PEAK = 350
+
+    fun hasSpeech(samples: ShortArray, count: Int): Boolean {
+        if (count <= 0) return false
+        var sumSq = 0.0
+        var peak = 0
+        for (i in 0 until count) {
+            val s = samples[i].toInt()
+            val a = abs(s)
+            if (a > peak) peak = a
+            sumSq += s.toDouble() * s.toDouble()
+        }
+        val rms = sqrt(sumSq / count)
+        return rms >= MIN_RMS || peak >= MIN_PEAK
     }
 }

@@ -13,8 +13,8 @@ android {
         applicationId = "dev.bluey.client"
         minSdk = 29
         targetSdk = 35
-        versionCode = 13
-        versionName = "0.4.5"
+        versionCode = 14
+        versionName = "0.4.6"
     }
 
     buildTypes {
