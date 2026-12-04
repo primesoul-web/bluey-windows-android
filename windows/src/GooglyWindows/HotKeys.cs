@@ -1,38 +1,46 @@
+using GooglyRealtime;
+
 namespace GooglyWindows;
 
 /// <summary>
-/// Global hotkeys via RegisterHotKey. M1 registers the wake/sleep key (Ctrl+Alt+Space —
-/// the Mac ⌥Space stand-in, PARITY.md D1). The full ⌃⌥ set (P/F/D/T/H/S) arrives in M3
-/// with the pointing overlay.
+/// Global hotkeys via RegisterHotKey for the full M3.4 Ctrl+Alt set
+/// (Space, P, F, D, T, H, S — PARITY.md D1–D2).
 /// </summary>
 public sealed class HotKeys : IDisposable
 {
     private readonly IntPtr _hwnd;
-    private const int WakeSleepId = 1;
+    private readonly Dictionary<int, HotKeyAction> _byId = new();
     private bool _disposed;
 
-    /// <summary>Raised when Ctrl+Alt+Space is pressed.</summary>
-    public event Action? WakeSleepPressed;
+    /// <summary>Raised when any registered global Ctrl+Alt hotkey is pressed.</summary>
+    public event Action<HotKeyAction>? Pressed;
 
     public HotKeys(IntPtr hwnd)
     {
         _hwnd = hwnd;
-        NativeMethods.RegisterHotKey(hwnd, WakeSleepId,
-            NativeMethods.MOD_CONTROL | NativeMethods.MOD_ALT | NativeMethods.MOD_NOREPEAT,
-            NativeMethods.VK_SPACE);
+        foreach (var spec in TrayCatalog.HotKeys)
+        {
+            _byId[spec.Id] = spec.Action;
+            NativeMethods.RegisterHotKey(
+                hwnd,
+                spec.Id,
+                NativeMethods.MOD_CONTROL | NativeMethods.MOD_ALT | NativeMethods.MOD_NOREPEAT,
+                spec.VirtualKey);
+        }
     }
 
-    /// <summary>Feeds a WM_HOTKEY id (forwarded by the tray window); raises the event when it matches.</summary>
+    /// <summary>Feeds a WM_HOTKEY id (forwarded by the tray window); raises Pressed when it matches.</summary>
     public void Handle(int id)
     {
-        if (id == WakeSleepId)
-            WakeSleepPressed?.Invoke();
+        if (_byId.TryGetValue(id, out var action))
+            Pressed?.Invoke(action);
     }
 
     public void Dispose()
     {
         if (_disposed) return;
         _disposed = true;
-        NativeMethods.UnregisterHotKey(_hwnd, WakeSleepId);
+        foreach (var id in _byId.Keys)
+            NativeMethods.UnregisterHotKey(_hwnd, id);
     }
 }

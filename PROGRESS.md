@@ -892,3 +892,9 @@ Tests after edits: `61/61` protocol fixtures, `183/183` .NET tests, `160/160` An
 ## v0.4.9 — remove speech tail once bubble is dragged
 
 - Once the user drags the speech cloud (`_speechHasDragged`), `OverlayWindow` sets `TailLength = 0` in `RenderSpeechCloud` / `BuildSpeechCloudGeometry` and drops the curved notch so a moved bubble renders cleanly without pointing at empty space. The next reply restores the tail cleanly.
+
+## v0.4.10 — M3.4 full tray menu & all 7 global hotkeys
+
+- Added shared `GooglyRealtime/TrayCatalog.cs` defining the 7 global `Ctrl+Alt` hotkeys (`Space` Wake/Sleep, `P` Point Here, `F` Eyes Follow My Mouse, `D` Stop Pointing, `T` Talk Test, `H` Show Cursor, `S` Stop Him), `Mood` options (`Listening`, `Resting`, `Thinking`, `Happy`), `Cursor Size` options (`Small (48 pt)`..`Huge (120 pt)`), `Phone Sits Under` (`Left`/`Center`/`Right`), `Pointer Trail` (`Comet`/`String`/`None`), and `Documents\Bluey Notes` path resolution.
+- Extended `HotKeys.cs` and `NativeMethods.cs` to register and dispatch all 7 `Ctrl+Alt` hotkeys globally; rebuilt `TrayIcon.ShowMenu()` in upstream `AppDelegate.menuNeedsUpdate` item order with checkmarks and a `Diagnostics` submenu (`Test Gemini Connection…`, `Preview M3.2 Motion…`); wired `PointHere`, `StopPointingNow`, `StopActions` (`"Stopped"` bubble), `TalkTest`, `OpenMeetingNotes`, live `Mood` / `PhonePosition` / `Trail` / `CursorSize` / `FollowMouse` / `Glow` / `ShowCursor`, and `Let Him Use the Computer` / `Personality…` re-minting when awake in `App.xaml.cs`, `OverlayWindow.cs`, and `RealtimeHost.cs`.
+- Added 5 unit tests in `TrayCatalogTests.cs`. Verified `61/61` protocol fixtures, `188/188` .NET tests, and `160/160` Android unit tests (`Android` APK unchanged at `0.4.7`).

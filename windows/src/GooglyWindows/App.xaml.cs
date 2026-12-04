@@ -94,29 +94,37 @@ public partial class App : Application
 
         _tray = new TrayIcon();
         _tray.WakeToggleRequested += ToggleAwake;
-        _tray.QuitRequested += Quit;
-        _tray.EditKeysRequested += EditKeys;
-        _tray.EditPersonalityRequested += EditPersonality;
-        _tray.TestGeminiRequested += _selfTest.RunFromTray;
-        _tray.TestMotionRequested += () => PlayMotionTour();
-        // The M3.1 overlay slice of the menu: settings the character consumes.
-        _tray.FollowMouseToggled += v => _settings.FollowMouse = v;
+        _tray.ComputerControlToggled += SetComputerControl;
+        _tray.StopActionsRequested += StopActions;
+        _tray.PointHereRequested += PointHere;
+        _tray.FollowMouseToggled += SetFollowMouse;
+        _tray.StopPointingRequested += () => _host.StopPointingNow();
+        _tray.TalkTestRequested += () => _overlay.TalkTest();
+        _tray.MoodSelected += v => _settings.Mood = v;
         _tray.CursorSizeSelected += v => _settings.CursorSize = v;
+        _tray.PhonePositionSelected += v => _settings.PhonePosition = v;
+        _tray.OpenNotesRequested += OpenMeetingNotes;
+        _tray.EditPersonalityRequested += EditPersonality;
+        _tray.EditKeysRequested += EditKeys;
+        _tray.TrailSelected += v => _settings.Trail = v;
         _tray.GlowToggled += v => _settings.Glow = v;
         _tray.ShowCursorToggled += v => _settings.ShowCursor = v;
-        SyncTrayOverlaySettings();
+        _tray.TestGeminiRequested += _selfTest.RunFromTray;
+        _tray.TestMotionRequested += () => PlayMotionTour();
+        _tray.QuitRequested += Quit;
+        SyncTraySettings();
         UpdateTray();
 
         _hotKeys = new HotKeys(_tray.Hwnd);
         _tray.HotKeyMessage += _hotKeys.Handle;
-        _hotKeys.WakeSleepPressed += ToggleAwake;
+        _hotKeys.Pressed += HandleHotKey;
 
         // The M3 overlay replaces the M1 face driver and M2 caption window: the character
         // on screen drives the phone's face and carries Bluey's speech cloud.
         _settings.Changed += () => Dispatcher.BeginInvoke(() =>
         {
             _overlay.ApplySettings();
-            SyncTrayOverlaySettings();
+            SyncTraySettings();
         });
         _overlay.Show();
         var demoOut = Environment.GetEnvironmentVariable("BLUEY_DEMO_OUT");
@@ -287,9 +295,90 @@ public partial class App : Application
         if (_overlay is not null) _overlay.Engine.Awake = _host.Awake;
     }
 
-    /// <summary>Keeps the tray's overlay checkmarks in step with the settings file.</summary>
-    private void SyncTrayOverlaySettings() =>
-        _tray.UpdateOverlaySettings(_settings.FollowMouse, _settings.CursorSize, _settings.Glow, _settings.ShowCursor);
+    /// <summary>Dispatches the seven global Ctrl+Alt hotkeys (PARITY.md D1–D2).</summary>
+    private void HandleHotKey(HotKeyAction action)
+    {
+        switch (action)
+        {
+            case HotKeyAction.WakeSleep:
+                ToggleAwake();
+                break;
+            case HotKeyAction.PointHere:
+                PointHere();
+                break;
+            case HotKeyAction.FollowMouse:
+                SetFollowMouse(!_settings.FollowMouse);
+                break;
+            case HotKeyAction.StopPointing:
+                _host.StopPointingNow();
+                break;
+            case HotKeyAction.TalkTest:
+                _overlay.TalkTest();
+                break;
+            case HotKeyAction.ShowCursor:
+                _settings.ShowCursor = !_settings.ShowCursor;
+                break;
+            case HotKeyAction.StopHim:
+                StopActions();
+                break;
+        }
+    }
+
+    private void SetComputerControl(bool enabled)
+    {
+        _settings.ComputerControl = enabled;
+        RestartIfAwake();
+    }
+
+    private void SetFollowMouse(bool enabled)
+    {
+        _settings.FollowMouse = enabled;
+        _overlay.GoHome();
+    }
+
+    private void PointHere()
+    {
+        if (!NativeMethods.GetCursorPos(out var pt)) return;
+        _overlay.SpeechTarget = null;
+        _overlay.FlyTo(_overlay.ScreenToDip(pt.X, pt.Y));
+    }
+
+    private void StopActions()
+    {
+        _host.StopPointingNow();
+        _overlay.Bubble("Stopped", life: 1.4);
+        Log("stopped by user");
+    }
+
+    private void OpenMeetingNotes()
+    {
+        try
+        {
+            var dir = TrayCatalog.NotesDirectory(
+                Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments));
+            Directory.CreateDirectory(dir);
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(dir)
+            {
+                UseShellExecute = true,
+            });
+        }
+        catch (Exception ex)
+        {
+            Log($"could not open meeting notes: {ex.Message}");
+        }
+    }
+
+    /// <summary>Keeps the tray's menu checkmarks in step with the settings file.</summary>
+    private void SyncTraySettings() =>
+        _tray.UpdateSettings(
+            _settings.ComputerControl,
+            _settings.FollowMouse,
+            _settings.Mood,
+            _settings.CursorSize,
+            _settings.PhonePosition,
+            _settings.Trail,
+            _settings.Glow,
+            _settings.ShowCursor);
 
     /// <summary>The PC's own LAN IPv4s, so the user can type one on a USB-cable setup.</summary>
     private static string LocalAddresses()

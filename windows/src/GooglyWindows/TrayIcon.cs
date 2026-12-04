@@ -29,40 +29,60 @@ public sealed class TrayIcon : IDisposable
     private string _connectionInfo = "";
 
     public event Action? WakeToggleRequested;
-    public event Action? QuitRequested;
-    public event Action? EditKeysRequested;
+    public event Action<bool>? ComputerControlToggled;
+    public event Action? StopActionsRequested;
+    public event Action? PointHereRequested;
+    /// <summary>The user toggled “Eyes Follow My Mouse” (idle: tucked + phone tracks
+    /// your mouse) off/on — off parks the character docked above the phone.</summary>
+    public event Action<bool>? FollowMouseToggled;
+    public event Action? StopPointingRequested;
+    public event Action? TalkTestRequested;
+    public event Action<string>? MoodSelected;
+    /// <summary>The user picked a cursor size (48/72/96/120 points).</summary>
+    public event Action<double>? CursorSizeSelected;
+    public event Action<double>? PhonePositionSelected;
+    public event Action? OpenNotesRequested;
     public event Action? EditPersonalityRequested;
+    public event Action? EditKeysRequested;
+    public event Action<string>? TrailSelected;
+    public event Action<bool>? GlowToggled;
+    public event Action<bool>? ShowCursorToggled;
     /// <summary>Port addition (diagnostics): the user picked “Test Gemini Connection…”.</summary>
     public event Action? TestGeminiRequested;
     /// <summary>Port addition (M3.2 diagnostics): preview flights, trails, effects, and label pills.</summary>
     public event Action? TestMotionRequested;
+    public event Action? QuitRequested;
     /// <summary>Forwards WM_HOTKEY (the argument is the hotkey id).</summary>
     public event Action<int>? HotKeyMessage;
 
-    // The M3.1 overlay slice of the menu (the exact original order lands with the
-    // full menu in M3.4).
-    /// <summary>The user toggled “Eyes Follow My Mouse” (idle: tucked + phone tracks
-    /// your mouse) off/on — off parks the character docked above the phone.</summary>
-    public event Action<bool>? FollowMouseToggled;
-    /// <summary>The user picked a cursor size (48/72/96/120 points).</summary>
-    public event Action<double>? CursorSizeSelected;
-    public event Action<bool>? GlowToggled;
-    public event Action<bool>? ShowCursorToggled;
-
-    // The M3.1 overlay settings, held as toggles whose click semantics are pinned by
-    // TrayToggleTests: WPF flips a checkable item's IsChecked BEFORE Click fires, so
-    // the handler must apply the value it reads (the new one) — never a negation
-    // (the v0.4.0 bug: the three toggles could never change from the menu).
+    // WPF flips a checkable item's IsChecked BEFORE Click fires, so ToggleItem applies
+    // the NEW value returned by TrayToggle.Click() — never a negation.
+    private readonly TrayToggle _computerControl = new(true);
     private readonly TrayToggle _followMouse = new(true);
+    private string _mood = "listening";
     private double _cursorSize = 72;
+    private double _phonePosition = 0.50;
+    private string _trail = "comet";
     private readonly TrayToggle _glow = new(false);
     private readonly TrayToggle _showCursor = new(true);
 
-    /// <summary>Syncs the overlay settings' checkmarks (called whenever settings change).</summary>
-    public void UpdateOverlaySettings(bool followMouse, double cursorSize, bool glow, bool showCursor)
+    /// <summary>Syncs the tray's menu checkmarks whenever settings change.</summary>
+    public void UpdateSettings(
+        bool computerControl,
+        bool followMouse,
+        string mood,
+        double cursorSize,
+        double phonePosition,
+        string trail,
+        bool glow,
+        bool showCursor)
     {
+        _computerControl.Sync(computerControl);
         _followMouse.Sync(followMouse);
+        _mood = mood;
         _cursorSize = cursorSize;
+        _phonePosition = phonePosition;
+        _trail = trail;
         _glow.Sync(glow);
         _showCursor.Sync(showCursor);
     }
@@ -161,20 +181,19 @@ public sealed class TrayIcon : IDisposable
         return IntPtr.Zero;
     }
 
-    /// <summary>Builds and opens the menu — the exact M1 slice of GooglyMac's menuNeedsUpdate.</summary>
+    /// <summary>Builds and opens the full tray menu matching upstream AppDelegate.menuNeedsUpdate.</summary>
     private void ShowMenu()
     {
         if (_root is null) return;
 
         var menu = new ContextMenu();
-        var status = new MenuItem
+        menu.Items.Add(new MenuItem
         {
             Header = _phones.Count == 0
                 ? "Waiting for the phone app…"
                 : $"Phone connected: {string.Join(", ", _phones)}",
             IsEnabled = false,
-        };
-        menu.Items.Add(status);
+        });
 
         // Port addition: what to type on the phone when connecting over a USB cable
         // (mDNS doesn't cross Android's USB-tethering interface).
@@ -188,95 +207,111 @@ public sealed class TrayIcon : IDisposable
             });
         }
 
-        var wake = new MenuItem
-        {
-            Header = _awake ? "Go to Sleep (Follow Mode)" : "Wake Up and Talk",
-            InputGestureText = "Ctrl+Alt+Space",
-            IsEnabled = _phones.Count > 0,
-        };
-        wake.Click += (_, _) => WakeToggleRequested?.Invoke();
-        menu.Items.Add(wake);
-
+        menu.Items.Add(ActionItem(
+            _awake ? "Go to Sleep (Follow Mode)" : "Wake Up and Talk",
+            () => WakeToggleRequested?.Invoke(),
+            HotKeyAction.WakeSleep,
+            enabled: _phones.Count > 0));
         menu.Items.Add(new Separator());
 
-        var personality = new MenuItem { Header = "Personality…" };
-        personality.Click += (_, _) => EditPersonalityRequested?.Invoke();
-        menu.Items.Add(personality);
-
-        var key = new MenuItem { Header = "Gemini API Key…" };
-        key.Click += (_, _) => EditKeysRequested?.Invoke();
-        menu.Items.Add(key);
-
-        // Port addition (diagnostics): mint + session-leg check with no phone involved.
-        var test = new MenuItem { Header = "Test Gemini Connection…" };
-        test.Click += (_, _) => TestGeminiRequested?.Invoke();
-        menu.Items.Add(test);
-
-        var motion = new MenuItem { Header = "Preview M3.2 Motion…" };
-        motion.Click += (_, _) => TestMotionRequested?.Invoke();
-        menu.Items.Add(motion);
-
+        menu.Items.Add(ToggleItem("Let Him Use the Computer", _computerControl, v => ComputerControlToggled?.Invoke(v)));
+        menu.Items.Add(ActionItem("Stop Him", () => StopActionsRequested?.Invoke(), HotKeyAction.StopHim));
         menu.Items.Add(new Separator());
 
-        // The M3.1 overlay slice: everything the character rendering consumes, so the
-        // drop is checkable on hardware before the full menu lands (M3.4).
-        var follow = new MenuItem
-        {
-            Header = "Eyes Follow My Mouse",
-            IsCheckable = true,
-            IsChecked = _followMouse.IsOn,
-        };
-        // WPF has already flipped IsChecked by now; Click() mirrors that flip and
-        // returns the NEW value — the one the settings must be set to.
-        follow.Click += (_, _) => FollowMouseToggled?.Invoke(_followMouse.Click());
-        menu.Items.Add(follow);
+        menu.Items.Add(ActionItem("Point Here", () => PointHereRequested?.Invoke(), HotKeyAction.PointHere));
+        menu.Items.Add(ToggleItem("Eyes Follow My Mouse", _followMouse, v => FollowMouseToggled?.Invoke(v), HotKeyAction.FollowMouse));
+        menu.Items.Add(ActionItem("Stop Pointing", () => StopPointingRequested?.Invoke(), HotKeyAction.StopPointing));
+        menu.Items.Add(ActionItem("Talk Test", () => TalkTestRequested?.Invoke(), HotKeyAction.TalkTest));
+        menu.Items.Add(new Separator());
 
-        var sizeMenu = new MenuItem { Header = "Cursor Size" };
-        // Size items have no inversion to get wrong: each Click sends the size it
-        // stands for, so WPF's own check-flip is cosmetic only (the menu closes and
-        // rebuilds from _cursorSize on the next open). Checked against the v0.4.0
-        // toggle bug.
-        foreach (var s in (double[])[48, 72, 96, 120])
-        {
-            var size = s;
-            var item = new MenuItem
-            {
-                Header = $"{size:F0} pt",
-                IsCheckable = true,
-                IsChecked = Math.Abs(_cursorSize - size) < 0.01,
-            };
-            item.Click += (_, _) => CursorSizeSelected?.Invoke(size);
-            sizeMenu.Items.Add(item);
-        }
-        menu.Items.Add(sizeMenu);
+        menu.Items.Add(ChoiceSubmenu(
+            "Mood",
+            TrayCatalog.Moods,
+            v => string.Equals(_mood, v, StringComparison.OrdinalIgnoreCase),
+            v => MoodSelected?.Invoke(v)));
+        menu.Items.Add(ChoiceSubmenu(
+            "Cursor Size",
+            TrayCatalog.CursorSizes,
+            v => Math.Abs(_cursorSize - v) < 0.01,
+            v => CursorSizeSelected?.Invoke(v)));
+        menu.Items.Add(ChoiceSubmenu(
+            "Phone Sits Under",
+            TrayCatalog.PhonePositions,
+            v => Math.Abs(_phonePosition - v) < 0.05,
+            v => PhonePositionSelected?.Invoke(v)));
+        menu.Items.Add(ActionItem("Open Meeting Notes", () => OpenNotesRequested?.Invoke()));
+        menu.Items.Add(ActionItem("Personality…", () => EditPersonalityRequested?.Invoke()));
+        menu.Items.Add(ActionItem("Gemini API Key…", () => EditKeysRequested?.Invoke()));
+        menu.Items.Add(new Separator());
 
-        var glowItem = new MenuItem
-        {
-            Header = "Cursor Glow",
-            IsCheckable = true,
-            IsChecked = _glow.IsOn,
-        };
-        glowItem.Click += (_, _) => GlowToggled?.Invoke(_glow.Click());
-        menu.Items.Add(glowItem);
+        menu.Items.Add(ChoiceSubmenu(
+            "Pointer Trail",
+            TrayCatalog.Trails,
+            v => string.Equals(_trail, v, StringComparison.OrdinalIgnoreCase),
+            v => TrailSelected?.Invoke(v)));
+        menu.Items.Add(ToggleItem("Cursor Glow", _glow, v => GlowToggled?.Invoke(v)));
+        menu.Items.Add(ToggleItem("Show Cursor", _showCursor, v => ShowCursorToggled?.Invoke(v), HotKeyAction.ShowCursor));
 
-        var showItem = new MenuItem
-        {
-            Header = "Show Cursor",
-            IsCheckable = true,
-            IsChecked = _showCursor.IsOn,
-        };
-        showItem.Click += (_, _) => ShowCursorToggled?.Invoke(_showCursor.Click());
-        menu.Items.Add(showItem);
+        // Port addition: Windows diagnostics tucked cleanly in a submenu.
+        var diagnostics = new MenuItem { Header = "Diagnostics" };
+        diagnostics.Items.Add(ActionItem("Test Gemini Connection…", () => TestGeminiRequested?.Invoke()));
+        diagnostics.Items.Add(ActionItem("Preview M3.2 Motion…", () => TestMotionRequested?.Invoke()));
+        menu.Items.Add(diagnostics);
 
         menu.Items.Add(new Separator());
-        var quit = new MenuItem { Header = "Quit Bluey" };
-        quit.Click += (_, _) => QuitRequested?.Invoke();
-        menu.Items.Add(quit);
+        menu.Items.Add(ActionItem("Quit Bluey", () => QuitRequested?.Invoke()));
 
         NativeMethods.SetForegroundWindow(Hwnd);
         menu.PlacementTarget = _root;
         menu.Placement = System.Windows.Controls.Primitives.PlacementMode.MousePoint;
         menu.IsOpen = true;
+    }
+
+    private static MenuItem ActionItem(string header, Action onClick, HotKeyAction? hotKey = null, bool enabled = true)
+    {
+        var item = new MenuItem
+        {
+            Header = header,
+            IsEnabled = enabled,
+            InputGestureText = hotKey is { } hk ? TrayCatalog.GestureFor(hk) : string.Empty,
+        };
+        item.Click += (_, _) => onClick();
+        return item;
+    }
+
+    private static MenuItem ToggleItem(string header, TrayToggle toggle, Action<bool> onChanged, HotKeyAction? hotKey = null)
+    {
+        var item = new MenuItem
+        {
+            Header = header,
+            IsCheckable = true,
+            IsChecked = toggle.IsOn,
+            InputGestureText = hotKey is { } hk ? TrayCatalog.GestureFor(hk) : string.Empty,
+        };
+        item.Click += (_, _) => onChanged(toggle.Click());
+        return item;
+    }
+
+    private static MenuItem ChoiceSubmenu<T>(
+        string header,
+        IReadOnlyList<TrayOption<T>> options,
+        Func<T, bool> isSelected,
+        Action<T> onSelected)
+    {
+        var submenu = new MenuItem { Header = header };
+        foreach (var option in options)
+        {
+            var value = option.Value;
+            var item = new MenuItem
+            {
+                Header = option.Label,
+                IsCheckable = true,
+                IsChecked = isSelected(value),
+            };
+            item.Click += (_, _) => onSelected(value);
+            submenu.Items.Add(item);
+        }
+        return submenu;
     }
 
     /// <summary>

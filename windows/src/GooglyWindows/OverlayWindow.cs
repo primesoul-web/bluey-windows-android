@@ -695,7 +695,14 @@ public sealed class OverlayWindow : Window
         }
     }
 
-    private Pt ScreenToDip(int x, int y)
+    /// <summary>Triggers the local Talk Test mouth animation without using Gemini.</summary>
+    public void TalkTest(double seconds = 3.0)
+    {
+        _engine.TalkUntil = CurrentNow + seconds;
+        _root.InvalidateVisual();
+    }
+
+    public Pt ScreenToDip(int x, int y)
     {
         if (PresentationSource.FromVisual(this)?.CompositionTarget is { } target)
         {

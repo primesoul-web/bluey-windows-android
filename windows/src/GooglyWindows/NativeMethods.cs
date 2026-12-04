@@ -14,6 +14,12 @@ internal static class NativeMethods
     public const uint MOD_CONTROL = 0x0002;
     public const uint MOD_NOREPEAT = 0x4000;
     public const int VK_SPACE = 0x20;
+    public const int VK_D = 0x44;
+    public const int VK_F = 0x46;
+    public const int VK_H = 0x48;
+    public const int VK_P = 0x50;
+    public const int VK_S = 0x53;
+    public const int VK_T = 0x54;
 
     public const int NIM_ADD = 0;
     public const int NIM_DELETE = 2;

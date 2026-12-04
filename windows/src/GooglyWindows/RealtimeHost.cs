@@ -216,6 +216,16 @@ public sealed class RealtimeHost
         return _choreographer.PendingCount;
     }
 
+    /// <summary>Stops any active or queued pointing choreography and returns him home.</summary>
+    public void StopPointingNow()
+    {
+        _choreographer.Clear();
+        StopChoreography();
+        _overlay.Engine.GazeOverride = null;
+        _overlay.SpeechTarget = null;
+        _overlay.GoHome();
+    }
+
     private void RequestHome()
     {
         _choreographer.RequestHome();
