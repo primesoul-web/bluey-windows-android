@@ -63,6 +63,7 @@ public sealed class OverlayWindow : Window
     private double _lastMeasuredScreenWidth;
     private bool _draggingSpeech;
     private bool _speechDragMoved;
+    private bool _speechHasDragged;
     private Point _speechDragStartDip;
     private Pt _speechDragStartOffset;
     private Pt _speechDragOffset;
@@ -310,7 +311,14 @@ public sealed class OverlayWindow : Window
             if (!_speechDragMoved && (Math.Abs(dx) > 4 || Math.Abs(dy) > 4))
             {
                 _speechDragMoved = true;
+                _speechHasDragged = true;
                 _speechCloudPath.Cursor = Cursors.SizeAll;
+                if (_lastSpeechPlacement is { TailLength: > 0 } p)
+                {
+                    var noTail = p with { TailLength = 0 };
+                    _lastSpeechPlacement = noTail;
+                    _speechCloudPath.Data = BuildSpeechCloudGeometry(noTail);
+                }
             }
             if (_speechDragMoved)
             {
@@ -400,13 +408,18 @@ public sealed class OverlayWindow : Window
         {
             _draggingSpeech = false;
             _speechDragMoved = false;
+            _speechHasDragged = false;
             _speechDragOffset = default;
             _speechAnim.Hide(CurrentNow);
             _root.InvalidateVisual();
             return;
         }
 
-        if (wasEmpty) _speechDragOffset = default;
+        if (wasEmpty)
+        {
+            _speechHasDragged = false;
+            _speechDragOffset = default;
+        }
         MeasureSpeechText(trimmed, bounds);
         _speechAnim.Show(CurrentNow);
         _root.InvalidateVisual();
@@ -930,6 +943,9 @@ public sealed class OverlayWindow : Window
             SpeechTarget,
             state.Age);
 
+        if (_speechHasDragged)
+            placement = placement with { TailLength = 0 };
+
         _speechHolder.Width = placement.Width;
         _speechHolder.Height = placement.Height;
         _speechHolder.Opacity = state.Opacity;
@@ -958,6 +974,7 @@ public sealed class OverlayWindow : Window
             Math.Abs(last.Width - placement.Width) > 0.05 ||
             Math.Abs(last.Height - placement.Height) > 0.05 ||
             last.TailUp != placement.TailUp ||
+            Math.Abs(last.TailLength - placement.TailLength) > 0.05 ||
             Math.Abs(last.BaseX - placement.BaseX) > 0.05 ||
             Math.Abs(last.TipX - placement.TipX) > 0.05)
         {
@@ -980,7 +997,7 @@ public sealed class OverlayWindow : Window
         using (var ctx = g.Open())
         {
             ctx.BeginFigure(new Point(r, 0), isFilled: true, isClosed: true);
-            if (p.TailUp)
+            if (p.TailLength > 0 && p.TailUp)
             {
                 ctx.LineTo(new Point(baseX - half, 0), isStroked: true, isSmoothJoin: false);
                 ctx.BezierTo(
@@ -1001,7 +1018,7 @@ public sealed class OverlayWindow : Window
             if (r > 0)
                 ctx.ArcTo(new Point(w - r, h), new Size(r, r), 0, false, SweepDirection.Clockwise, true, false);
 
-            if (!p.TailUp)
+            if (p.TailLength > 0 && !p.TailUp)
             {
                 ctx.LineTo(new Point(baseX + half, h), isStroked: true, isSmoothJoin: false);
                 ctx.BezierTo(
