@@ -80,9 +80,9 @@ public class WebResearchTests
 
         Assert.NotNull(handler.LastRequest);
         Assert.Equal("AIza-fake-key", handler.LastRequest!.Headers.GetValues("x-goog-api-key").Single());
-        Assert.Contains("models/gemini-3.8-flash:generateContent", handler.LastRequest.RequestUri!.AbsoluteUri);
+        Assert.Contains("models/gemini-2.5-flash-lite:generateContent", handler.LastRequest.RequestUri!.AbsoluteUri);
         Assert.Contains("\"google_search\"", handler.LastBody);
-        Assert.Contains("\"thinkingLevel\":\"LOW\"", handler.LastBody);
+        Assert.DoesNotContain("thinkingConfig", handler.LastBody);
         Assert.Contains("Chrome / Wikipedia", handler.LastBody);
 
         Assert.Equal("Current Prime Minister of India", report.Title);
@@ -113,6 +113,30 @@ public class WebResearchTests
         var timeoutClient = new WebResearchClient(new StubHandler(_ => throw new TaskCanceledException("timeout")));
         var timedOut = await Assert.ThrowsAsync<ResearchException>(() => timeoutClient.ResearchAsync("key", "test"));
         Assert.Equal(WebResearchClient.ResearchError.TimeoutExceeded, timedOut.Message);
+
+        var quotaClient = new WebResearchClient(new StubHandler(_ => new HttpResponseMessage(HttpStatusCode.TooManyRequests)
+        {
+            Content = new StringContent("""{"error":{"code":429,"message":"You exceeded your current quota."}}""", Encoding.UTF8, "application/json"),
+        }));
+        var quotaEx = await Assert.ThrowsAsync<ResearchException>(() =>
+            quotaClient.ResearchAsync("key", "test", model: "gemini-3.8-flash"));
+        Assert.Contains("HTTP 429", quotaEx.Message);
+        Assert.Contains("You exceeded your current quota.", quotaEx.Message);
+        Assert.Contains("gemini-2.5-flash-lite", quotaEx.Message);
+        Assert.DoesNotContain("{", quotaEx.Message);
+    }
+
+    [Fact]
+    public void Gemini3And4ResearchModels_IncludeThinkingLevelLow()
+    {
+        var body25 = WebResearchClient.BuildRequestBody("q", null, "gemini-2.5-flash-lite").ToJsonString();
+        Assert.DoesNotContain("thinkingConfig", body25);
+
+        var body38 = WebResearchClient.BuildRequestBody("q", null, "gemini-3.8-flash").ToJsonString();
+        Assert.Contains("\"thinkingLevel\":\"LOW\"", body38);
+
+        var body4 = WebResearchClient.BuildRequestBody("q", null, "gemini-4-hydrogen").ToJsonString();
+        Assert.Contains("\"thinkingLevel\":\"LOW\"", body4);
     }
 
     [Fact]
@@ -163,6 +187,14 @@ public class WebResearchTests
         var formatted = ReportLayout.FormatToolResult(report);
         Assert.Contains(RealtimeSpec.ReportMarker, formatted);
         Assert.EndsWith(report.PlainText, formatted);
+
+        // Error cards can also expand and use comfortable preview height cleanly.
+        state.ShowError("HTTP 429 (quota/rate limit): Quota exceeded.");
+        Assert.True(state.CanExpand);
+        Assert.False(state.Expanded);
+        Assert.Equal(new Sz(400, 190), ReportLayout.ComputeSize(state, workArea.Height));
+        Assert.True(state.ToggleExpanded());
+        Assert.Equal(520, ReportLayout.ComputeSize(state, workArea.Height).Width);
     }
 
     [Fact]

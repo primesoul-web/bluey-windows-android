@@ -131,6 +131,13 @@ public sealed class HostSettings : IDisposable
         set => Set("realtimeModel", value);
     }
 
+    /// <summary>Model used for Google Search-grounded <c>web_research</c> calls.</summary>
+    public string ResearchModel
+    {
+        get => Get("researchModel", WebResearchClient.DefaultModel);
+        set => Set("researchModel", value);
+    }
+
     public void Dispose()
     {
         if (_disposed) return;

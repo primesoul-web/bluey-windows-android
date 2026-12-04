@@ -13,8 +13,8 @@ public sealed class KeyWindow : Window
 {
     public KeyWindow(ApiKeyStore keys, HostSettings settings)
     {
-        Title = "Gemini API Key";
-        Width = 420;
+        Title = "Gemini API Key & Models";
+        Width = 440;
         SizeToContent = SizeToContent.Height;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
         ShowInTaskbar = false;
@@ -36,9 +36,9 @@ public sealed class KeyWindow : Window
         fieldGrid.Children.Add(field);
         fieldGrid.Children.Add(hint);
 
-        // Port addition: the Live model the sessions are minted for, editable for the
-        // day Google renames it (or a key lacks access to it) without shipping a build.
-        var modelField = new TextBox { Height = 28, Text = settings.RealtimeModel };
+        // Model selectors (editable so any new or custom Gemini model works immediately without a rebuild).
+        var liveModelPicker = ModelPicker(TrayCatalog.LiveModels, settings.RealtimeModel);
+        var researchModelPicker = ModelPicker(TrayCatalog.ResearchModels, settings.ResearchModel);
 
         var cancel = new Button { Content = "Cancel", MinWidth = 88, Height = 30 };
         cancel.Click += (_, _) => DialogResult = false;
@@ -47,7 +47,8 @@ public sealed class KeyWindow : Window
         {
             var key = field.Password.Trim();
             if (key.Length > 0) keys.Set("gemini", key);
-            settings.RealtimeModel = modelField.Text.Trim();
+            settings.RealtimeModel = RealtimeSpec.ModelName(liveModelPicker.Text);
+            settings.ResearchModel = WebResearchClient.ResolveModel(researchModelPicker.Text);
             DialogResult = true;
         };
 
@@ -58,7 +59,7 @@ public sealed class KeyWindow : Window
         var root = new StackPanel { Margin = new Thickness(22) };
         root.Children.Add(new TextBlock
         {
-            Text = "Gemini API Key",
+            Text = "Gemini API Key & Models",
             FontSize = 15,
             FontWeight = FontWeights.SemiBold,
             Margin = new Thickness(0, 0, 0, 6),
@@ -73,16 +74,32 @@ public sealed class KeyWindow : Window
         root.Children.Add(fieldGrid);
         root.Children.Add(new TextBlock
         {
-            Text = "Live model (advanced)",
+            Text = "Live voice model",
             FontSize = 12,
             FontWeight = FontWeights.SemiBold,
             Opacity = 0.75,
             Margin = new Thickness(0, 14, 0, 4),
         });
-        root.Children.Add(modelField);
+        root.Children.Add(liveModelPicker);
         root.Children.Add(new TextBlock
         {
-            Text = $"The realtime model sessions are minted for — default {RealtimeSpec.Model}. Only change it if a mint error says the model is wrong.",
+            Text = $"Default {RealtimeSpec.Model}. Pick a preset or type any Live API model name (requires access on your API key).",
+            TextWrapping = TextWrapping.Wrap,
+            Opacity = 0.6,
+            Margin = new Thickness(0, 4, 0, 10),
+        });
+        root.Children.Add(new TextBlock
+        {
+            Text = "Web research model",
+            FontSize = 12,
+            FontWeight = FontWeights.SemiBold,
+            Opacity = 0.75,
+            Margin = new Thickness(0, 4, 0, 4),
+        });
+        root.Children.Add(researchModelPicker);
+        root.Children.Add(new TextBlock
+        {
+            Text = $"Default {WebResearchClient.DefaultModel} (Free Tier 500/day Google Search). Paid keys can select gemini-3.8-flash or gemini-4-hydrogen.",
             TextWrapping = TextWrapping.Wrap,
             Opacity = 0.6,
             Margin = new Thickness(0, 4, 0, 14),
@@ -91,6 +108,21 @@ public sealed class KeyWindow : Window
 
         Content = root;
         Loaded += (_, _) => field.Focus();
+    }
+
+    private static ComboBox ModelPicker(IReadOnlyList<string> presets, string current)
+    {
+        var box = new ComboBox
+        {
+            Height = 28,
+            IsEditable = true,
+            IsTextSearchEnabled = false,
+            VerticalContentAlignment = VerticalAlignment.Center,
+        };
+        foreach (var preset in presets)
+            box.Items.Add(preset);
+        box.Text = current;
+        return box;
     }
 }
 

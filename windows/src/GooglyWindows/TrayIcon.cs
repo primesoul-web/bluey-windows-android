@@ -241,7 +241,7 @@ public sealed class TrayIcon : IDisposable
             v => PhonePositionSelected?.Invoke(v)));
         menu.Items.Add(ActionItem("Open Meeting Notes", () => OpenNotesRequested?.Invoke()));
         menu.Items.Add(ActionItem("Personality…", () => EditPersonalityRequested?.Invoke()));
-        menu.Items.Add(ActionItem("Gemini API Key…", () => EditKeysRequested?.Invoke()));
+        menu.Items.Add(ActionItem("Gemini API Key & Models…", () => EditKeysRequested?.Invoke()));
         menu.Items.Add(new Separator());
 
         menu.Items.Add(ChoiceSubmenu(

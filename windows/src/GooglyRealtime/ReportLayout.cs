@@ -11,6 +11,8 @@ public sealed class ReportCardState
 
     public bool IsLoading => Visible && Report is null && Error is null;
 
+    public bool CanExpand => Report is not null || !string.IsNullOrWhiteSpace(Error);
+
     public string HeaderTitle =>
         Report?.Title ?? (Error is null ? "Researching" : "Research");
 
@@ -41,7 +43,7 @@ public sealed class ReportCardState
 
     public bool ToggleExpanded()
     {
-        if (Report is null) return Expanded;
+        if (!CanExpand) return Expanded;
         Expanded = !Expanded;
         return Expanded;
     }
@@ -79,9 +81,16 @@ public static class ReportLayout
             height = Math.Min(workAreaHeight * MaxScreenHeightFraction, 110.0 + content);
             height = Math.Max(PreviewHeight, height);
         }
+        else if (state.Expanded && !string.IsNullOrWhiteSpace(state.Error))
+        {
+            var lines = Math.Ceiling(state.Error.Length / 58.0);
+            var content = lines * 21.0 + 18.0;
+            height = Math.Min(workAreaHeight * MaxScreenHeightFraction, 110.0 + content);
+            height = Math.Max(PreviewHeight, height);
+        }
         else
         {
-            height = state.Report is null ? LoadingHeight : PreviewHeight;
+            height = state.CanExpand ? PreviewHeight : LoadingHeight;
         }
 
         return new Sz(width, height);

@@ -412,7 +412,8 @@ public sealed class RealtimeHost
         try
         {
             var screenContext = Snapshot?.ContextSummary(40);
-            var report = await _research.ResearchAsync(_keys.Get("gemini"), question, screenContext)
+            var report = await _research.ResearchAsync(
+                    _keys.Get("gemini"), question, screenContext, _settings.ResearchModel)
                 .ConfigureAwait(false);
             Log?.Invoke($"web_research ok ({report.Paragraphs.Count} paragraphs, {report.Sources.Count} sources)");
             await _ui.InvokeAsync(() => _reports.Show(report));

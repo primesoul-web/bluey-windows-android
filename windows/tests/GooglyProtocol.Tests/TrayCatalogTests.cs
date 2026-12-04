@@ -85,6 +85,8 @@ public class TrayCatalogTests : IDisposable
             Assert.False(defaults.Glow);
             Assert.True(defaults.ShowCursor);
             Assert.Equal("", defaults.Personality);
+            Assert.Equal("gemini-3.8-live", defaults.RealtimeModel);
+            Assert.Equal("gemini-2.5-flash-lite", defaults.ResearchModel);
         }
 
         using (var updated = HostSettings.CreateForTest(_settingsPath))
@@ -98,6 +100,8 @@ public class TrayCatalogTests : IDisposable
             updated.Glow = true;
             updated.ShowCursor = false;
             updated.Personality = "Crisp helper";
+            updated.RealtimeModel = "gemini-4-live";
+            updated.ResearchModel = "gemini-4-hydrogen";
         }
 
         using (var reloaded = HostSettings.CreateForTest(_settingsPath))
@@ -111,7 +115,13 @@ public class TrayCatalogTests : IDisposable
             Assert.True(reloaded.Glow);
             Assert.False(reloaded.ShowCursor);
             Assert.Equal("Crisp helper", reloaded.Personality);
+            Assert.Equal("gemini-4-live", reloaded.RealtimeModel);
+            Assert.Equal("gemini-4-hydrogen", reloaded.ResearchModel);
         }
+
+        Assert.Contains("gemini-3.8-live", TrayCatalog.LiveModels);
+        Assert.Contains("gemini-4-live", TrayCatalog.LiveModels);
+        Assert.Contains("gemini-2.5-flash-lite", TrayCatalog.ResearchModels);
     }
 
     public void Dispose()

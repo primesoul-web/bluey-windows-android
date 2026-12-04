@@ -312,8 +312,13 @@ public partial class App : Application
 
     private void EditKeys()
     {
+        var previousLiveModel = _settings.RealtimeModel;
         var window = new KeyWindow(_keys, _settings);
-        window.ShowDialog();
+        if (window.ShowDialog() == true &&
+            !string.Equals(previousLiveModel, _settings.RealtimeModel, StringComparison.Ordinal))
+        {
+            RestartIfAwake();
+        }
     }
 
     private void EditPersonality()

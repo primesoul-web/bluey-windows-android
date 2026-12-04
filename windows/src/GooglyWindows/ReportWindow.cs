@@ -111,7 +111,7 @@ public sealed class ReportWindow : Window
 
     public void ToggleExpanded()
     {
-        if (_state.Report is null) return;
+        if (!_state.CanExpand) return;
         _state.ToggleExpanded();
         Present();
     }
@@ -205,26 +205,19 @@ public sealed class ReportWindow : Window
 
     private void RenderContent()
     {
-        RenderHeaderIcon(_state.Report is null && _state.Error is null);
+        RenderHeaderIcon(_state.IsLoading);
         _titleText.Text = _state.HeaderTitle;
         _titleText.MaxHeight = _state.Expanded ? 80 : 54;
         _collapseButton.Visibility = _state.Expanded ? Visibility.Visible : Visibility.Collapsed;
-        _card.Cursor = !_state.Expanded && _state.Report is not null ? Cursors.Hand : Cursors.Arrow;
+        _card.Cursor = !_state.Expanded && _state.CanExpand ? Cursors.Hand : Cursors.Arrow;
 
         if (_state.Report is { } report)
         {
-            _bodyHost.Content = _state.Expanded ? BuildExpandedBody(report) : BuildCollapsedBody(report);
+            _bodyHost.Content = _state.Expanded ? BuildExpandedBody(report) : BuildCollapsedPreview(report.PreviewText, "Click to read more");
         }
         else if (_state.Error is { } error)
         {
-            _bodyHost.Content = new TextBlock
-            {
-                Text = error,
-                FontFamily = Fonts.Sans,
-                FontSize = 14,
-                Foreground = InkBrush,
-                TextWrapping = TextWrapping.Wrap,
-            };
+            _bodyHost.Content = _state.Expanded ? BuildExpandedError(error) : BuildCollapsedPreview(error, "Click to read details");
         }
         else
         {
@@ -287,12 +280,12 @@ public sealed class ReportWindow : Window
         return row;
     }
 
-    private UIElement BuildCollapsedBody(ResearchReport report)
+    private UIElement BuildCollapsedPreview(string text, string actionHint)
     {
         var stack = new StackPanel();
         stack.Children.Add(new TextBlock
         {
-            Text = report.PreviewText,
+            Text = text,
             FontFamily = Fonts.Sans,
             FontSize = 14,
             LineHeight = 20,
@@ -303,13 +296,35 @@ public sealed class ReportWindow : Window
         });
         stack.Children.Add(new TextBlock
         {
-            Text = "Click to read more",
+            Text = actionHint,
             FontFamily = Fonts.Mono,
             FontSize = 11,
             Foreground = Berry2Brush,
             Margin = new Thickness(0, 8, 0, 0),
         });
         return stack;
+    }
+
+    private UIElement BuildExpandedError(string error)
+    {
+        var workHeight = Math.Max(300, SystemParameters.WorkArea.Height);
+        var cardHeight = ReportLayout.ComputeSize(_state, workHeight).Height;
+        return new ScrollViewer
+        {
+            Content = new TextBlock
+            {
+                Text = error,
+                FontFamily = Fonts.Sans,
+                FontSize = 14,
+                LineHeight = 21,
+                Foreground = InkBrush,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 0, 6, 0),
+            },
+            MaxHeight = Math.Max(100, cardHeight - 108),
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+        };
     }
 
     private UIElement BuildExpandedBody(ResearchReport report)
@@ -580,9 +595,16 @@ public sealed class ReportWindow : Window
             _dragging = false;
             _dragMoved = false;
             _card.ReleaseMouseCapture();
-            _card.Cursor = !_state.Expanded && _state.Report is not null ? Cursors.Hand : Cursors.Arrow;
-            if (!moved && _state.Report is not null && !_state.Expanded)
+            _card.Cursor = !_state.Expanded && _state.CanExpand ? Cursors.Hand : Cursors.Arrow;
+            if (!moved && _state.CanExpand && !_state.Expanded)
                 ToggleExpanded();
+        };
+
+        _card.LostMouseCapture += (_, _) =>
+        {
+            _dragging = false;
+            _dragMoved = false;
+            _card.Cursor = !_state.Expanded && _state.CanExpand ? Cursors.Hand : Cursors.Arrow;
         };
     }
 

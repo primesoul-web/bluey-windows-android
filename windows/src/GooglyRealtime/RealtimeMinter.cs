@@ -111,13 +111,31 @@ public sealed class RealtimeMinter
                 "aistudio.google.com/api-keys (Copy key) and paste it under Gemini API Key in the tray menu.";
         }
         var trimmed = body.Trim();
+        var detail = ExtractErrorMessage(trimmed) ?? trimmed;
         if (trimmed.Contains("location", StringComparison.OrdinalIgnoreCase) ||
             trimmed.Contains("FAILED_PRECONDITION", StringComparison.Ordinal))
         {
             return $"HTTP {status}: this network's region isn't supported by the Gemini API — " +
                 "try a different network (Wi-Fi, another hotspot, or a VPN).";
         }
-        return $"{status} {trimmed}";
+        if (status == 429)
+            return $"HTTP 429 (quota/rate limit): {detail}";
+        return $"{status} {detail}";
+    }
+
+    private static string? ExtractErrorMessage(string body)
+    {
+        if (string.IsNullOrEmpty(body) || body[0] != '{') return null;
+        try
+        {
+            var msg = JsonNode.Parse(body)?["error"]?["message"]?.GetValue<string>();
+            if (string.IsNullOrWhiteSpace(msg)) return null;
+            return string.Join(" ", msg.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+        }
+        catch
+        {
+            return null;
+        }
     }
 }
 

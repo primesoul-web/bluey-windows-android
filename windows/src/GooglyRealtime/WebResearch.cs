@@ -36,7 +36,9 @@ public sealed class ResearchException(string message) : Exception(message);
 /// </summary>
 public sealed partial class WebResearchClient
 {
-    public const string DefaultModel = "gemini-3.8-flash";
+    // gemini-2.5-flash-lite includes Free Tier Grounding with Google Search (up to 500 RPD),
+    // whereas Gemini 3+/4 search grounding requires a Paid Tier billing account (otherwise HTTP 429).
+    public const string DefaultModel = "gemini-2.5-flash-lite";
     public const int MaxParagraphs = 4;
     public const int MaxSources = 5;
 
@@ -59,34 +61,46 @@ public sealed partial class WebResearchClient
         _client = handler is null ? new HttpClient() : new HttpClient(handler);
         Timeout = timeout ?? TimeSpan.FromSeconds(90);
         _client.Timeout = Timeout;
-        _model = string.IsNullOrWhiteSpace(model) ? DefaultModel : model.Trim();
+        _model = ResolveModel(model);
     }
 
     public static class ResearchError
     {
         public const string NoKey =
-            "I need a Gemini API key for research. Add one under Gemini API Key in the tray menu.";
+            "I need a Gemini API key for research. Add one under Gemini API Key & Models in the tray menu.";
 
         public const string TimeoutExceeded =
             "The research didn't come back: this PC couldn't reach Google in 90 seconds — check the internet connection.";
 
         public static string Failed(string why) =>
-            "The research didn't come back: " + Truncate(why, 160);
+            "The research didn't come back: " + Truncate(why, 240);
 
         private static string Truncate(string s, int max) =>
             string.IsNullOrEmpty(s) ? "unknown error" : (s.Length <= max ? s : s[..max]);
     }
 
-    public string Endpoint =>
-        $"https://generativelanguage.googleapis.com/v1beta/models/{Uri.EscapeDataString(_model)}:generateContent";
+    public string Endpoint => EndpointFor(_model);
 
-    public static JsonObject BuildRequestBody(string question, string? context)
+    public static string ResolveModel(string? model) =>
+        string.IsNullOrWhiteSpace(model) ? DefaultModel : model.Trim();
+
+    public static string EndpointFor(string? model) =>
+        $"https://generativelanguage.googleapis.com/v1beta/models/{Uri.EscapeDataString(ResolveModel(model))}:generateContent";
+
+    public static bool SupportsThinkingLevel(string? model)
+    {
+        var name = ResolveModel(model);
+        return name.StartsWith("gemini-3", StringComparison.OrdinalIgnoreCase)
+            || name.StartsWith("gemini-4", StringComparison.OrdinalIgnoreCase);
+    }
+
+    public static JsonObject BuildRequestBody(string question, string? context, string? model = null)
     {
         var prompt = question.Trim();
         if (!string.IsNullOrWhiteSpace(context))
             prompt += $"\n\nWhat's on the user's screen, for context: {context.Trim()}";
 
-        return new JsonObject
+        var body = new JsonObject
         {
             ["systemInstruction"] = new JsonObject
             {
@@ -110,14 +124,20 @@ public sealed partial class WebResearchClient
             {
                 new JsonObject { ["google_search"] = new JsonObject() },
             },
-            ["generationConfig"] = new JsonObject
+        };
+
+        if (SupportsThinkingLevel(model))
+        {
+            body["generationConfig"] = new JsonObject
             {
                 ["thinkingConfig"] = new JsonObject
                 {
                     ["thinkingLevel"] = "LOW",
                 },
-            },
-        };
+            };
+        }
+
+        return body;
     }
 
     /// <summary>Runs Google-Search-grounded research and returns a structured <see cref="ResearchReport"/>.</summary>
@@ -125,6 +145,7 @@ public sealed partial class WebResearchClient
         string? apiKey,
         string question,
         string? context = null,
+        string? model = null,
         CancellationToken ct = default)
     {
         var trimmed = question?.Trim() ?? "";
@@ -133,8 +154,9 @@ public sealed partial class WebResearchClient
         if (string.IsNullOrWhiteSpace(apiKey))
             throw new ResearchException(ResearchError.NoKey);
 
-        var body = BuildRequestBody(trimmed, context);
-        using var request = new HttpRequestMessage(HttpMethod.Post, Endpoint);
+        var activeModel = string.IsNullOrWhiteSpace(model) ? _model : model.Trim();
+        var body = BuildRequestBody(trimmed, context, activeModel);
+        using var request = new HttpRequestMessage(HttpMethod.Post, EndpointFor(activeModel));
         request.Headers.TryAddWithoutValidation("x-goog-api-key", apiKey.Trim());
         request.Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json");
 
@@ -156,7 +178,14 @@ public sealed partial class WebResearchClient
         {
             var payload = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
-                throw new ResearchException(ResearchError.Failed(RealtimeMinter.Explain((int)response.StatusCode, payload)));
+            {
+                var explained = RealtimeMinter.Explain((int)response.StatusCode, payload);
+                if ((int)response.StatusCode == 429 && SupportsThinkingLevel(activeModel))
+                {
+                    explained += $" Tip: switch Research model to {DefaultModel} (Free Tier Search) in Gemini API Key & Models…";
+                }
+                throw new ResearchException(ResearchError.Failed(explained));
+            }
 
             return ParseResponse(trimmed, payload);
         }

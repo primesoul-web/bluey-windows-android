@@ -67,6 +67,23 @@ public static class TrayCatalog
         new("none", "None"),
     ];
 
+    public static IReadOnlyList<string> LiveModels { get; } =
+    [
+        "gemini-3.8-live",
+        "gemini-3.8-live-extended-thinking",
+        "gemini-4-live",
+        "gemini-3.1-flash-live-preview",
+        "gemini-2.5-flash-native-audio-preview-12-2025",
+    ];
+
+    public static IReadOnlyList<string> ResearchModels { get; } =
+    [
+        WebResearchClient.DefaultModel,
+        "gemini-3.8-flash",
+        "gemini-4-hydrogen",
+        "gemini-3.5-flash-lite",
+    ];
+
     public static string NotesDirectory(string documentsDirectory) =>
         Path.Combine(documentsDirectory, NotesFolderName);
 
