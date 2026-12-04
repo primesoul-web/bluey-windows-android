@@ -720,6 +720,7 @@ public sealed class OverlayWindow : Window
                 Source = cached.Image,
                 Width = cached.Width,
                 Height = cached.Height,
+                Stretch = Stretch.None,
                 Opacity = g.Opacity,
                 RenderTransformOrigin = new Point(0.5, 0.5),
                 RenderTransform = new ScaleTransform(g.Scale, g.Scale),
@@ -763,18 +764,25 @@ public sealed class OverlayWindow : Window
         var geom = formatted.BuildGeometry(new Point(0, 0));
         geom.Freeze();
 
+        // Keep exact 1:1 scale and unified font em-box height so short letters like 'e' match 'B'/'y' baselines
+        // instead of stretching up to fill a minimum box.
         var pad = 4.0;
-        var bounds = geom.Bounds;
+        var geomBounds = geom.Bounds;
+        var boxLeft = Math.Min(0, geomBounds.Left) - pad;
+        var boxRight = Math.Max(formatted.WidthIncludingTrailingWhitespace, geomBounds.Right) + pad;
+        var boxTop = Math.Min(0, geomBounds.Top) - pad;
+        var boxBottom = Math.Max(formatted.Height, geomBounds.Bottom) + pad;
         var drawing = new DrawingGroup();
         drawing.Children.Add(new GeometryDrawing(null, GlyphStrokePen, geom));
         drawing.Children.Add(new GeometryDrawing(Berry3Brush, null, geom));
         drawing.Children.Add(new GeometryDrawing(Brushes.Transparent, null, new RectangleGeometry(
-            new Rect(bounds.X - pad, bounds.Y - pad, Math.Max(1, bounds.Width) + pad * 2, Math.Max(1, bounds.Height) + pad * 2))));
+            new Rect(boxLeft, boxTop, Math.Max(1, boxRight - boxLeft), Math.Max(1, boxBottom - boxTop)))));
         drawing.Freeze();
 
         var image = new DrawingImage(drawing);
         image.Freeze();
-        var entry = (image, Math.Max(28, bounds.Width + pad * 2), Math.Max(30, bounds.Height + pad * 2));
+        var bounds = drawing.Bounds;
+        var entry = (image, bounds.Width, bounds.Height);
         _glyphCache[ch] = entry;
         return entry;
     }

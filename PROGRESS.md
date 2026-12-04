@@ -816,7 +816,9 @@ layers (`GooglyWindows/OverlayWindow.cs`), plus `BLUEY_DEMO_*` showcase hooks:
 - **Transient effects (`EffectTimeline` & `EffectCurves`):** soft landing rings on
   `OnLand`, launch/dock puffs (`ring r26 + 3 rising stars`) on `OnLaunch`, click bursts
   (`ring r38` — `Berry3` for right-click — plus 6 radial spinning 4-point stars), and
-  floating white-outlined `Fredoka` typed letters rising smoothly above the tip.
+  floating white-outlined `Fredoka` typed letters rising smoothly above the tip
+  (multi-char calls advance by `15 pt` with cohesive horizontal drift and `Stretch.None`
+  shared em-box sizing so short letters like `'e'` never scale or mash together).
 - **Label bubbles & Windows key formatting (`KeyLabel`):** dark `Ink @ 0.92` pill with
   `Berry2` border and `Fredoka 19 pt` text, spring pop (`k = 100, damping = 0.55`),
   flipping left of the tip near the right edge, formatted via `KeyLabel.Format`
@@ -827,7 +829,8 @@ layers (`GooglyWindows/OverlayWindow.cs`), plus `BLUEY_DEMO_*` showcase hooks:
   `BLUEY_DEMO_TEXT` / `BLUEY_DEMO_TRAIL=comet|string` / `BLUEY_DEMO_AT` /
   `BLUEY_DEMO_OUT=<path.png>`.
 
-Tests after edits: `61/61` protocol fixtures, `174/174` .NET tests (8 new
+Tests after edits: `61/61` protocol fixtures, `175/175` .NET tests (9 new
 `CursorEffectsTests`), `155/155` Android unit tests, and visual WPF snapshot
-verification (`m32_comet_flight.png`, `m32_string_effects.png`, `m32_tour_redirect.png`).
+verification (`m32_comet_flight.png`, `m32_string_effects.png`, `m32_tour_redirect.png`,
+`m32_bluey_glyphs.png`).
 Pending user hardware sign-off (`Preview M3.2 Motion…` / `BLUEY_DEMO_BUBBLE=tour`) before M3.3.

@@ -147,6 +147,27 @@ public class CursorEffectsTests
     }
 
     [Fact]
+    public void Multi_char_typed_effect_keeps_letters_ordered_and_separated()
+    {
+        var timeline = new EffectTimeline(new Random(7));
+        timeline.Typed("Bluey", new Pt(400, 300), size: 72, cursorOpacity: 1, showCursor: true, now: 1.0);
+        Assert.Equal(5, timeline.GlyphCount);
+
+        var rings = new List<RingFrame>();
+        var stars = new List<StarFrame>();
+        var glyphs = new List<GlyphFrame>();
+        timeline.Step(1.45, 0.45);
+        timeline.Evaluate(1.45, rings, stars, glyphs, out _);
+
+        Assert.Equal(new[] { "B", "l", "u", "e", "y" }, glyphs.Select(g => g.Text));
+        for (var i = 1; i < glyphs.Count; i++)
+        {
+            var gap = glyphs[i].Center.X - glyphs[i - 1].Center.X;
+            Assert.True(gap >= 11.0, $"glyphs[{i - 1}..{i}] too close / swapped: gap={gap}");
+        }
+    }
+
+    [Fact]
     public void Label_bubble_replaces_previous_springs_and_flips_near_right_edge()
     {
         var timeline = new EffectTimeline();

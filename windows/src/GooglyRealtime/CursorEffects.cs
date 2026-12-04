@@ -277,13 +277,30 @@ public sealed class EffectTimeline
     public void Typed(string text, Pt tip, double size, double cursorOpacity, bool showCursor, double now)
     {
         if (!showCursor || cursorOpacity <= 0.1 || string.IsNullOrEmpty(text)) return;
+
+        var visibleCount = 0;
+        for (var i = 0; i < text.Length; i++)
+            if (!char.IsWhiteSpace(text[i])) visibleCount++;
+        if (visibleCount == 0) return;
+
+        var multi = visibleCount > 1;
+        var sharedDrift = multi ? NextRange(-4, 6) : 0;
+        var visibleIndex = 0;
         for (var i = 0; i < text.Length; i++)
         {
             var ch = text[i];
             if (char.IsWhiteSpace(ch)) continue;
-            var start = new Pt(tip.X + size * 0.55 + i * 6, tip.Y - 6);
-            var travel = new Pt(NextRange(-12, 16), -46);
+
+            // Single characters drift freely while multi-character strings advance by 15 pt per glyph
+            // with minimal relative jitter so letters never pile onto one another mid-flight.
+            var startX = multi
+                ? tip.X + size * 0.35 + visibleIndex * 15.0
+                : tip.X + size * 0.55;
+            var start = new Pt(startX, tip.Y - 6);
+            var driftX = multi ? sharedDrift + NextRange(-1.5, 1.5) : NextRange(-12, 16);
+            var travel = new Pt(driftX, -46);
             _glyphs.Add(new GlyphEntry(ch.ToString(), start, travel, now, Duration: 0.9));
+            visibleIndex++;
         }
     }
 
