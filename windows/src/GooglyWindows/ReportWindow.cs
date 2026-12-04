@@ -33,6 +33,7 @@ public sealed class ReportWindow : Window
     private static readonly SolidColorBrush InkBrush = FrozenBrush(Palette.Ink);
     private static readonly SolidColorBrush Berry2Brush = FrozenBrush(Palette.Berry2);
     private static readonly SolidColorBrush SoftBrush = FrozenBrush(Color.FromRgb(0x5D, 0x58, 0x73));
+    private static readonly SolidColorBrush SelectionHighlightBrush = FrozenBrush(Color.FromRgb(0x3B, 0x82, 0xF6));
 
     private bool _hasDragged;
     private bool _dragging;
@@ -309,39 +310,41 @@ public sealed class ReportWindow : Window
     {
         var workHeight = Math.Max(300, SystemParameters.WorkArea.Height);
         var cardHeight = ReportLayout.ComputeSize(_state, workHeight).Height;
-        return new ScrollViewer
+        var scroller = new ScrollViewer
         {
-            Content = new TextBlock
-            {
-                Text = error,
-                FontFamily = Fonts.Sans,
-                FontSize = 14,
-                LineHeight = 21,
-                Foreground = InkBrush,
-                TextWrapping = TextWrapping.Wrap,
-                Margin = new Thickness(0, 0, 6, 0),
-            },
             MaxHeight = Math.Max(100, cardHeight - 108),
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
         };
+        scroller.Content = BuildSelectableRichTextBox(
+            [error], fontSize: 14, lineHeight: 21, paragraphGap: 0, copyAllText: error, scroller: scroller,
+            margin: new Thickness(-5, 0, 6, 0));
+        return scroller;
     }
 
     private UIElement BuildExpandedBody(ResearchReport report)
     {
-        var stack = new StackPanel { Margin = new Thickness(0, 0, 6, 0) };
-        for (var i = 0; i < report.Paragraphs.Count; i++)
+        var workHeight = Math.Max(300, SystemParameters.WorkArea.Height);
+        var cardHeight = ReportLayout.ComputeSize(_state, workHeight).Height;
+        var maxBodyHeight = Math.Max(100, cardHeight - 108);
+        var scroller = new ScrollViewer
         {
-            stack.Children.Add(new TextBlock
-            {
-                Text = report.Paragraphs[i],
-                FontFamily = Fonts.Sans,
-                FontSize = 15,
-                LineHeight = 21,
-                Foreground = InkBrush,
-                TextWrapping = TextWrapping.Wrap,
-                Margin = new Thickness(0, 0, 0, i == report.Paragraphs.Count - 1 ? 4 : 12),
-            });
+            MaxHeight = maxBodyHeight,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+        };
+
+        var stack = new StackPanel { Margin = new Thickness(0, 0, 6, 0) };
+        if (report.Paragraphs.Count > 0)
+        {
+            stack.Children.Add(BuildSelectableRichTextBox(
+                report.Paragraphs,
+                fontSize: 15,
+                lineHeight: 21,
+                paragraphGap: 12,
+                copyAllText: report.PlainText,
+                scroller: scroller,
+                margin: new Thickness(-5, 0, 0, report.Sources.Count > 0 ? 4 : 0)));
         }
 
         if (report.Sources.Count > 0)
@@ -356,21 +359,115 @@ public sealed class ReportWindow : Window
             });
 
             foreach (var source in report.Sources)
-            {
                 stack.Children.Add(BuildSourceLink(source));
-            }
         }
 
-        var workHeight = Math.Max(300, SystemParameters.WorkArea.Height);
-        var cardHeight = ReportLayout.ComputeSize(_state, workHeight).Height;
-        var maxBodyHeight = Math.Max(100, cardHeight - 108);
-        return new ScrollViewer
+        scroller.Content = stack;
+        return scroller;
+    }
+
+    private RichTextBox BuildSelectableRichTextBox(
+        IReadOnlyList<string> paragraphs,
+        double fontSize,
+        double lineHeight,
+        double paragraphGap,
+        string copyAllText,
+        ScrollViewer scroller,
+        Thickness margin)
+    {
+        var doc = new FlowDocument
         {
-            Content = stack,
-            MaxHeight = maxBodyHeight,
-            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            PagePadding = new Thickness(0),
+            FontFamily = Fonts.Sans,
+            FontSize = fontSize,
+            Foreground = InkBrush,
+        };
+
+        for (var i = 0; i < paragraphs.Count; i++)
+        {
+            var isLast = i == paragraphs.Count - 1;
+            doc.Blocks.Add(new Paragraph(new Run(paragraphs[i]))
+            {
+                Margin = new Thickness(0, 0, 0, isLast ? 0 : paragraphGap),
+                LineHeight = lineHeight,
+                LineStackingStrategy = LineStackingStrategy.BlockLineHeight,
+            });
+        }
+
+        var box = new RichTextBox(doc)
+        {
+            IsReadOnly = true,
+            IsReadOnlyCaretVisible = false,
+            IsDocumentEnabled = true,
+            BorderThickness = new Thickness(0),
+            Background = Brushes.Transparent,
+            Padding = new Thickness(0),
+            Margin = margin,
+            Cursor = Cursors.IBeam,
+            Focusable = true,
+            IsInactiveSelectionHighlightEnabled = true,
+            SelectionBrush = SelectionHighlightBrush,
+            SelectionOpacity = 0.35,
+            AutoWordSelection = false,
+            AcceptsReturn = false,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
         };
+
+        // Keep browser-style scroll + copy behavior inside the scrollable panel.
+        box.PreviewMouseWheel += (_, e) =>
+        {
+            scroller.ScrollToVerticalOffset(scroller.VerticalOffset - e.Delta * 0.5);
+            e.Handled = true;
+        };
+
+        box.PreviewMouseLeftButtonUp += (_, _) =>
+        {
+            if (!box.Selection.IsEmpty)
+            {
+                Activate();
+                box.Focus();
+            }
+        };
+
+        box.PreviewMouseRightButtonDown += (_, e) =>
+        {
+            if (!box.Selection.IsEmpty)
+                e.Handled = true;
+        };
+
+        box.PreviewKeyDown += (_, e) =>
+        {
+            if (e.Key == Key.C && (Keyboard.Modifiers & ModifierKeys.Control) == ModifierKeys.Control && !box.Selection.IsEmpty)
+            {
+                TryCopyText(box.Selection.Text);
+                e.Handled = true;
+            }
+        };
+
+        var copySelectedItem = new MenuItem { Header = "Copy" };
+        copySelectedItem.Click += (_, _) => TryCopyText(box.Selection.Text);
+
+        var selectAllItem = new MenuItem { Header = "Select All" };
+        selectAllItem.Click += (_, _) =>
+        {
+            Activate();
+            box.Focus();
+            box.SelectAll();
+        };
+
+        var copyAllItem = new MenuItem { Header = "Copy Full Report" };
+        copyAllItem.Click += (_, _) => TryCopyText(copyAllText);
+
+        var menu = new ContextMenu();
+        menu.Items.Add(copySelectedItem);
+        menu.Items.Add(selectAllItem);
+        menu.Items.Add(new Separator());
+        menu.Items.Add(copyAllItem);
+        box.ContextMenu = menu;
+        box.ContextMenuOpening += (_, _) => copySelectedItem.IsEnabled = !box.Selection.IsEmpty;
+
+        return box;
     }
 
     private TextBlock BuildSourceLink(ResearchSource source)
@@ -392,14 +489,40 @@ public sealed class ReportWindow : Window
         tb.MouseLeftButtonUp += (_, e) =>
         {
             e.Handled = true;
-            if (!WebResearchClient.IsSafeWebUrl(source.Url)) return;
-            try
-            {
-                Process.Start(new ProcessStartInfo(source.Url) { UseShellExecute = true });
-            }
-            catch { /* invalid or blocked shell handler */ }
+            OpenUrl(source.Url);
         };
+
+        var openItem = new MenuItem { Header = "Open in browser" };
+        openItem.Click += (_, _) => OpenUrl(source.Url);
+        var copyLinkItem = new MenuItem { Header = "Copy link address" };
+        copyLinkItem.Click += (_, _) => TryCopyText(source.Url);
+        var menu = new ContextMenu();
+        menu.Items.Add(openItem);
+        menu.Items.Add(copyLinkItem);
+        tb.ContextMenu = menu;
         return tb;
+    }
+
+    private static void OpenUrl(string url)
+    {
+        if (!WebResearchClient.IsSafeWebUrl(url)) return;
+        try
+        {
+            Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+        }
+        catch { /* invalid or blocked shell handler */ }
+    }
+
+    private static void TryCopyText(string? text)
+    {
+        if (string.IsNullOrEmpty(text)) return;
+        var normalized = text.TrimEnd('\r', '\n');
+        if (normalized.Length == 0) return;
+        try
+        {
+            Clipboard.SetText(normalized);
+        }
+        catch { /* clipboard busy */ }
     }
 
     private void ApplyFrameLayout()
@@ -543,6 +666,8 @@ public sealed class ReportWindow : Window
             e.Handled = true;
             onClick();
         };
+        button.MouseRightButtonDown += (_, e) => e.Handled = true;
+        button.MouseRightButtonUp += (_, e) => e.Handled = true;
         return button;
     }
 
@@ -600,6 +725,19 @@ public sealed class ReportWindow : Window
                 ToggleExpanded();
         };
 
+        _card.MouseRightButtonDown += (_, e) =>
+        {
+            if (_state.Expanded || !_state.CanExpand) return;
+            e.Handled = true;
+        };
+
+        _card.MouseRightButtonUp += (_, e) =>
+        {
+            if (_state.Expanded || !_state.CanExpand) return;
+            e.Handled = true;
+            ToggleExpanded();
+        };
+
         _card.LostMouseCapture += (_, _) =>
         {
             _dragging = false;
@@ -612,9 +750,12 @@ public sealed class ReportWindow : Window
     {
         while (node is not null)
         {
-            if (node is System.Windows.Controls.Primitives.ScrollBar)
+            if (node is System.Windows.Controls.Primitives.ScrollBar
+                or System.Windows.Controls.Primitives.TextBoxBase)
                 return true;
-            node = VisualTreeHelper.GetParent(node);
+            node = node is Visual or System.Windows.Media.Media3D.Visual3D
+                ? VisualTreeHelper.GetParent(node)
+                : LogicalTreeHelper.GetParent(node);
         }
         return false;
     }

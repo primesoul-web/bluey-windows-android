@@ -68,6 +68,7 @@ public sealed class RealtimeHost
         _overlay = overlay;
         _reports = reports ?? new ReportWindow();
         _research = research ?? new WebResearchClient();
+        _research.Log = message => Log?.Invoke(message);
         _ui = Dispatcher.CurrentDispatcher;
 
         _overlay.CaptionDismissed += () =>
@@ -409,19 +410,21 @@ public sealed class RealtimeHost
             return ("What should I research?", null);
 
         await _ui.InvokeAsync(() => _reports.ShowLoading(question));
+        var configuredModel = WebResearchClient.ResolveModel(_settings.ResearchModel);
+        Log?.Invoke($"web_research start (configured model {configuredModel})");
         try
         {
             var screenContext = Snapshot?.ContextSummary(40);
             var report = await _research.ResearchAsync(
-                    _keys.Get("gemini"), question, screenContext, _settings.ResearchModel)
+                    _keys.Get("gemini"), question, screenContext, configuredModel)
                 .ConfigureAwait(false);
-            Log?.Invoke($"web_research ok ({report.Paragraphs.Count} paragraphs, {report.Sources.Count} sources)");
+            Log?.Invoke($"web_research ok ({report.Paragraphs.Count} paragraphs, {report.Sources.Count} sources, model {report.Model}, grounding {report.Grounding})");
             await _ui.InvokeAsync(() => _reports.Show(report));
             return (ReportLayout.FormatToolResult(report), null);
         }
         catch (Exception ex)
         {
-            Log?.Invoke($"web_research failed: {ex.Message}");
+            Log?.Invoke($"web_research failed (model {configuredModel}): {ex.Message}");
             await _ui.InvokeAsync(() => _reports.ShowError(ex.Message));
             return ($"Research failed: {ex.Message}. Tell the user in a few words.", null);
         }

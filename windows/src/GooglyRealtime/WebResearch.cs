@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Net;
 using System.Net.Http;
@@ -20,7 +21,9 @@ public sealed record ResearchReport(
     string Question,
     string Title,
     IReadOnlyList<string> Paragraphs,
-    IReadOnlyList<ResearchSource> Sources)
+    IReadOnlyList<ResearchSource> Sources,
+    string Model = "",
+    string Grounding = "")
 {
     /// <summary>Plain text handed to the Live session and saved in the phone transcript.</summary>
     public string PlainText =>
@@ -50,7 +53,8 @@ public sealed partial class WebResearchClient
     public const int MaxParagraphs = 4;
     public const int MaxSources = 5;
     private const int MaxSynthesisHits = 10;
-    private const string SearchUserAgent = "BlueyWindows/0.4.13 (https://github.com/primesoul-web/bluey-windows-android)";
+    private const string SearchUserAgent = "BlueyWindows/0.4.14 (https://github.com/primesoul-web/bluey-windows-android)";
+    private static readonly TimeSpan NonDefaultAttemptTimeout = TimeSpan.FromSeconds(25);
 
     public const string Instructions =
         "Research the question on the web and write a short, friendly report for a busy person. " +
@@ -68,12 +72,17 @@ public sealed partial class WebResearchClient
 
     public TimeSpan Timeout { get; }
 
+    /// <summary>Optional diagnostics sink reporting active model, fallback path, and latency.</summary>
+    public Action<string>? Log { get; set; }
+
     public WebResearchClient(
         HttpMessageHandler? handler = null,
         TimeSpan? timeout = null,
         string? model = null)
     {
-        _client = handler is null ? new HttpClient() : new HttpClient(handler);
+        _client = handler is null
+            ? new HttpClient(new SocketsHttpHandler { PooledConnectionLifetime = TimeSpan.FromMinutes(2) })
+            : new HttpClient(handler);
         Timeout = timeout ?? TimeSpan.FromSeconds(90);
         _client.Timeout = Timeout;
         _model = ResolveModel(model);
@@ -208,65 +217,102 @@ public sealed partial class WebResearchClient
         var activeModel = string.IsNullOrWhiteSpace(model) ? _model : model.Trim();
         var body = BuildRequestBody(trimmed, context, activeModel);
 
-        var (status, payload) = await PostGeminiAsync(key, activeModel, body, ct).ConfigureAwait(false);
-        if ((int)status is >= 200 and < 300)
-            return ParseResponse(trimmed, payload);
-
-        var primaryExplained = FormatGeminiFailure(status, payload, activeModel);
-        if (!ShouldFallbackToOpenWebSearch(status, payload))
-            throw new ResearchException(ResearchError.Failed(primaryExplained));
-
-        var hits = await SearchWebAsync(trimmed, ct).ConfigureAwait(false);
-        if (hits.Count == 0)
-            throw new ResearchException(ResearchError.Failed(primaryExplained));
-
-        var synthesisModel = status == HttpStatusCode.NotFound ? DefaultModel : activeModel;
-        var synthBody = BuildSynthesisRequestBody(trimmed, context, hits, synthesisModel);
-        var (synthStatus, synthPayload) = await PostGeminiAsync(key, synthesisModel, synthBody, ct).ConfigureAwait(false);
-
-        if ((int)synthStatus is < 200 or >= 300
-            && (synthStatus == HttpStatusCode.NotFound || synthStatus == HttpStatusCode.TooManyRequests)
-            && !synthesisModel.Equals(DefaultModel, StringComparison.OrdinalIgnoreCase))
+        Log?.Invoke($"web_research trying native google_search (model {activeModel})");
+        var primary = await PostGeminiAsync(key, activeModel, body, NonDefaultAttemptTimeout, ct).ConfigureAwait(false);
+        if (!primary.TimedOut && (int)primary.Status is >= 200 and < 300)
         {
-            synthesisModel = DefaultModel;
-            synthBody = BuildSynthesisRequestBody(trimmed, context, hits, synthesisModel);
-            (synthStatus, synthPayload) = await PostGeminiAsync(key, synthesisModel, synthBody, ct).ConfigureAwait(false);
+            Log?.Invoke($"web_research native ok (model {activeModel}, {primary.ElapsedMs} ms)");
+            return ParseResponse(trimmed, primary.Payload) with
+            {
+                Model = activeModel,
+                Grounding = "native google_search",
+            };
         }
 
-        if ((int)synthStatus is < 200 or >= 300)
-            throw new ResearchException(ResearchError.Failed(FormatGeminiFailure(synthStatus, synthPayload, synthesisModel)));
+        if (primary.TimedOut)
+        {
+            Log?.Invoke($"web_research native timed out (model {activeModel}, {primary.ElapsedMs} ms); checking open web search");
+        }
+        else
+        {
+            var explained = FormatGeminiFailure(primary.Status, primary.Payload, activeModel);
+            Log?.Invoke($"web_research native -> HTTP {(int)primary.Status} (model {activeModel}, {primary.ElapsedMs} ms)");
+            if (!ShouldFallbackToOpenWebSearch(primary.Status, primary.Payload))
+                throw new ResearchException(ResearchError.Failed(explained));
+        }
 
-        return ParseSynthesisResponse(trimmed, synthPayload, hits);
+        var hits = await SearchWebAsync(trimmed, ct).ConfigureAwait(false);
+        Log?.Invoke($"web_research open web search returned {hits.Count} hits");
+        if (hits.Count == 0)
+        {
+            if (primary.TimedOut)
+                throw new ResearchException(ResearchError.TimeoutExceeded);
+            throw new ResearchException(ResearchError.Failed(FormatGeminiFailure(primary.Status, primary.Payload, activeModel)));
+        }
+
+        var synthesisModel = (primary.TimedOut || primary.Status == HttpStatusCode.NotFound) ? DefaultModel : activeModel;
+        var synthBody = BuildSynthesisRequestBody(trimmed, context, hits, synthesisModel);
+        var synthTimeout = synthesisModel.Equals(DefaultModel, StringComparison.OrdinalIgnoreCase) ? Timeout : NonDefaultAttemptTimeout;
+        var synth = await PostGeminiAsync(key, synthesisModel, synthBody, synthTimeout, ct).ConfigureAwait(false);
+
+        if ((synth.TimedOut
+             || ((int)synth.Status is < 200 or >= 300
+                 && (synth.Status == HttpStatusCode.NotFound || synth.Status == HttpStatusCode.TooManyRequests)))
+            && !synthesisModel.Equals(DefaultModel, StringComparison.OrdinalIgnoreCase))
+        {
+            var why = synth.TimedOut ? $"timed out after {synth.ElapsedMs} ms" : $"HTTP {(int)synth.Status}";
+            Log?.Invoke($"web_research synthesis {why} (model {synthesisModel}); retrying with {DefaultModel}");
+            synthesisModel = DefaultModel;
+            synthBody = BuildSynthesisRequestBody(trimmed, context, hits, synthesisModel);
+            synth = await PostGeminiAsync(key, synthesisModel, synthBody, Timeout, ct).ConfigureAwait(false);
+        }
+
+        if (synth.TimedOut)
+            throw new ResearchException(ResearchError.TimeoutExceeded);
+        if ((int)synth.Status is < 200 or >= 300)
+            throw new ResearchException(ResearchError.Failed(FormatGeminiFailure(synth.Status, synth.Payload, synthesisModel)));
+
+        Log?.Invoke($"web_research synthesis ok (model {synthesisModel}, grounding open_web_search, {synth.ElapsedMs} ms)");
+        return ParseSynthesisResponse(trimmed, synth.Payload, hits) with
+        {
+            Model = synthesisModel,
+            Grounding = "open web search",
+        };
     }
 
-    private async Task<(HttpStatusCode Status, string Payload)> PostGeminiAsync(
+    private readonly record struct GeminiCallResult(bool TimedOut, HttpStatusCode Status, string Payload, long ElapsedMs);
+
+    private async Task<GeminiCallResult> PostGeminiAsync(
         string apiKey,
         string model,
         JsonObject body,
+        TimeSpan attemptLimit,
         CancellationToken ct)
     {
+        var effectiveLimit = attemptLimit < Timeout ? attemptLimit : Timeout;
         using var request = new HttpRequestMessage(HttpMethod.Post, EndpointFor(model));
         request.Headers.TryAddWithoutValidation("x-goog-api-key", apiKey);
         request.Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json");
 
+        var sw = Stopwatch.StartNew();
+        using var attemptCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        attemptCts.CancelAfter(effectiveLimit);
+
         HttpResponseMessage response;
         try
         {
-            response = await _client.SendAsync(request, ct).ConfigureAwait(false);
+            response = await _client.SendAsync(request, attemptCts.Token).ConfigureAwait(false);
+            var payload = await response.Content.ReadAsStringAsync(attemptCts.Token).ConfigureAwait(false);
+            using (response)
+                return new GeminiCallResult(false, response.StatusCode, payload, sw.ElapsedMilliseconds);
         }
-        catch (TaskCanceledException) when (!ct.IsCancellationRequested)
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
-            throw new ResearchException(ResearchError.TimeoutExceeded);
+            return new GeminiCallResult(true, 0, "", sw.ElapsedMilliseconds);
         }
         catch (HttpRequestException e)
         {
             throw new ResearchException(ResearchError.Failed(e.Message));
-        }
-
-        using (response)
-        {
-            var payload = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-            return (response.StatusCode, payload);
         }
     }
 

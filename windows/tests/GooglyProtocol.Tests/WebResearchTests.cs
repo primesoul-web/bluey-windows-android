@@ -234,6 +234,59 @@ public class WebResearchTests
         Assert.Equal("https://en.wikipedia.org/wiki/Miss_Universe_2026", report.Sources[1].Url);
         Assert.DoesNotContain(report.Sources, s => s.Url.Contains("current.com"));
         Assert.Contains("news.google.com", seenHosts);
+        Assert.Equal("gemini-3.5-flash-lite", report.Model);
+        Assert.Equal("open web search", report.Grounding);
+    }
+
+    [Fact]
+    public async Task ResearchAsync_SlowOrTimedOutNonDefaultModel_FallsBackToDefaultModelAndLogsPath()
+    {
+        var logs = new List<string>();
+        var handler = new StubHandler(req =>
+        {
+            var uri = req.RequestUri!;
+            if (TryStubSearchFeed(uri) is { } searchResp) return searchResp;
+
+            var body = req.Content!.ReadAsStringAsync().GetAwaiter().GetResult();
+            if (body.Contains("\"google_search\"", StringComparison.Ordinal))
+            {
+                return new HttpResponseMessage(HttpStatusCode.TooManyRequests)
+                {
+                    Content = new StringContent("""{"error":{"code":429,"message":"Search quota 0/0"}}""", Encoding.UTF8, "application/json"),
+                };
+            }
+
+            // Simulate gemini-3.8-flash stalling/timing out while gemini-3.5-flash-lite answers quickly.
+            if (uri.AbsoluteUri.Contains("gemini-3.8-flash", StringComparison.Ordinal))
+                throw new TaskCanceledException("simulated 3.8 model timeout");
+
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("""
+                {
+                  "candidates": [
+                    {
+                      "content": {
+                        "parts": [
+                          { "text": "Miss Universe 2026\n\nJennifer Bareto won the title.\n\nUSED_SOURCES: 2" }
+                        ]
+                      }
+                    }
+                  ]
+                }
+                """, Encoding.UTF8, "application/json"),
+            };
+        });
+
+        var client = new WebResearchClient(handler) { Log = msg => logs.Add(msg) };
+        var report = await client.ResearchAsync("AIza-free-key", "current Miss Universe", model: "gemini-3.8-flash");
+
+        Assert.Equal("Miss Universe 2026", report.Title);
+        Assert.Equal("gemini-3.5-flash-lite", report.Model);
+        Assert.Equal("open web search", report.Grounding);
+        Assert.Contains(logs, l => l.Contains("model gemini-3.8-flash") && l.Contains("HTTP 429"));
+        Assert.Contains(logs, l => l.Contains("retrying with gemini-3.5-flash-lite"));
+        Assert.Contains(logs, l => l.Contains("synthesis ok (model gemini-3.5-flash-lite"));
     }
 
     [Fact]
