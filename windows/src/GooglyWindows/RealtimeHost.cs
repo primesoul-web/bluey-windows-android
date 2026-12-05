@@ -46,6 +46,15 @@ public sealed class RealtimeHost
     private string? _lastShownCaption;
     private string? _dismissedCaption;
 
+    private readonly object _actionGate = new();
+    private CancellationTokenSource _actionCts = new();
+    private double _stoppedUntil;
+
+    private CancellationToken CurrentActionToken
+    {
+        get { lock (_actionGate) return _actionCts.Token; }
+    }
+
     /// <summary>True while he's awake and talking with you (false = follow mode).</summary>
     public bool Awake { get; private set; }
 
@@ -153,11 +162,29 @@ public sealed class RealtimeHost
 
             case "tool":
                 var previous = _toolChain;
+                var callId = packet.CallID;
+                var toolName = packet.Tool ?? "";
+                var toolArgs = packet.Text ?? "{}";
                 _toolChain = Task.Run(async () =>
                 {
-                    await previous.ConfigureAwait(false);
-                    var result = await RunTool(packet.Tool ?? "", packet.Text ?? "{}").ConfigureAwait(false);
-                    reply(new Packet { Command = "toolResult", CallID = packet.CallID, Text = result.Text, Image = result.Image });
+                    try { await previous.ConfigureAwait(false); }
+                    catch { /* previous tool exception must never wedge the serial chain */ }
+
+                    (string Text, string? Image) result;
+                    try
+                    {
+                        result = await RunTool(toolName, toolArgs).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        result = (ComputerControlLogic.RefusalMessages.EmergencyStopped, null);
+                    }
+                    catch (Exception ex)
+                    {
+                        Log?.Invoke($"tool {toolName} threw {ex.GetType().Name}: {ex.Message}");
+                        result = ($"Tool {toolName} failed: {ex.Message}", null);
+                    }
+                    reply(new Packet { Command = "toolResult", CallID = callId, Text = result.Text, Image = result.Image });
                 });
                 break;
         }
@@ -225,6 +252,25 @@ public sealed class RealtimeHost
         _choreographer.Enqueue(spot, thing);
         StartChoreography();
         return _choreographer.PendingCount;
+    }
+
+    /// <summary>Emergency stop (Ctrl+Alt+S / Stop Him): aborts drags/actions cleanly, sets 6 s lockout, returns home.</summary>
+    public void StopActions()
+    {
+        _stoppedUntil = Now + ComputerControlLogic.StopRefusalSeconds;
+        CancellationTokenSource oldCts;
+        lock (_actionGate)
+        {
+            oldCts = _actionCts;
+            _actionCts = new CancellationTokenSource();
+        }
+        try { oldCts.Cancel(); } catch { /* already cancelled */ }
+        oldCts.Dispose();
+
+        ComputerControl.AbortDragIfNeeded();
+        _overlay.SetDragging(false);
+        StopPointingNow();
+        _overlay.Bubble("Stopped", life: 1.6);
     }
 
     /// <summary>Stops any active or queued pointing choreography and returns him home.</summary>
@@ -328,18 +374,26 @@ public sealed class RealtimeHost
     private async Task<(string Text, string? Image)> RunTool(string name, string arguments)
     {
         var args = ParseArgs(arguments);
+        var ct = CurrentActionToken;
 
         if (ActionNames.Contains(name))
         {
-            if (!_settings.ComputerControl)
-                return ("The user has turned off computer control in the tray menu. You can still look and point.", null);
-            return ($"That action ({name}) isn't wired up in this build yet — computer control arrives in the next milestone. Tell the user in a few words.", null);
+            if (ComputerControlLogic.CheckActionGate(
+                    _settings.ComputerControl,
+                    Now,
+                    _stoppedUntil,
+                    ComputerControl.IsTrustedForForeground()) is { } refusal)
+            {
+                Log?.Invoke($"tool {name} refused: {refusal}");
+                return (refusal, null);
+            }
+            return await RunActionAsync(name, args, ct).ConfigureAwait(false);
         }
 
         switch (name)
         {
             case "look_at_screen":
-                return ("I can't see the screen yet — screen viewing arrives in the next milestone. Tell the user in a few words.", null);
+                return await LookAsync(prefix: null, ct).ConfigureAwait(false);
 
             case "point_at":
             {
@@ -428,6 +482,332 @@ public sealed class RealtimeHost
             await _ui.InvokeAsync(() => _reports.ShowError(ex.Message));
             return ($"Research failed: {ex.Message}. Tell the user in a few words.", null);
         }
+    }
+
+    private async Task<(string Text, string? Image)> LookAsync(string? prefix, CancellationToken ct)
+    {
+        try
+        {
+            var cap = await ScreenReader.CaptureAsync(_overlay, _reports, ct).ConfigureAwait(false);
+            Snapshot = cap.Snapshot;
+            var mouseDip = await _ui.InvokeAsync(() =>
+            {
+                var px = ComputerControl.GetMousePositionPx();
+                return _overlay.ScreenToDip(px.X, px.Y);
+            });
+
+            var notice = cap.BlockedByAdmin && _settings.ComputerControl
+                ? "(Clickable controls are hidden while an administrator window is foregrounded unless Bluey runs as administrator.)"
+                : null;
+            var text = cap.Snapshot.FormatLookResult(prefix, mouseDip, notice);
+            Log?.Invoke(
+                $"look_at_screen ok (app={cap.Snapshot.AppName ?? "-"}, controls={cap.Snapshot.Controls.Count}, " +
+                $"lines={cap.Snapshot.Lines.Count}, jpegKB={cap.JpegBase64.Length * 3 / 4 / 1024})");
+            return (text, cap.JpegBase64);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            Log?.Invoke($"look_at_screen failed: {ex.GetType().Name}: {ex.Message}");
+            const string problem = "I couldn't see the screen right now.";
+            return (prefix is null ? problem : $"{prefix} {problem}", null);
+        }
+    }
+
+    private async Task<(string Text, string? Image)> RunActionAsync(string name, JsonObject? args, CancellationToken ct)
+    {
+        await _ui.InvokeAsync(TakeControl);
+        try
+        {
+            switch (name)
+            {
+                case "click":
+                {
+                    var spot = await ResolveSpotAsync(args, "target_id", "x", "y").ConfigureAwait(false);
+                    if (spot is not { } target)
+                        return ("Tell me what to click: a target id from look_at_screen, or x and y.", null);
+
+                    var right = TryGetBool(args, "right");
+                    var count = TryGetBool(args, "double") ? 2 : 1;
+                    var saved = ComputerControl.GetMousePositionPx();
+                    Log?.Invoke($"action click ({(right ? "right" : count == 2 ? "double" : "left")}) on {target.Name}");
+                    try
+                    {
+                        await FlyToAsync(target.Point, ct).ConfigureAwait(false);
+                        var clickPx = await _ui.InvokeAsync(() =>
+                        {
+                            _overlay.ClickEffect(target.Point, right);
+                            return _overlay.DipToScreenPx(target.Point);
+                        });
+                        await Task.Delay(90, ct).ConfigureAwait(false);
+                        await ComputerControl.ClickAsync(clickPx, right, count, ct).ConfigureAwait(false);
+                        await Task.Delay(60, ct).ConfigureAwait(false);
+                    }
+                    finally
+                    {
+                        ComputerControl.WarpToPx(saved);
+                    }
+
+                    await Task.Delay(380, ct).ConfigureAwait(false);
+                    var verb = right ? "Right-clicked" : count == 2 ? "Double-clicked" : "Clicked";
+                    return await LookAsync($"{verb} {(target.Name == "that spot" ? "there" : $"\"{target.Name}\"")}.", ct).ConfigureAwait(false);
+                }
+
+                case "type_text":
+                {
+                    var text = TryGetString(args, "text");
+                    if (string.IsNullOrEmpty(text))
+                        return ("Nothing to type.", null);
+
+                    var (scaleX, scaleY) = await _ui.InvokeAsync(() => ScreenReader.GetPrimaryScale(_overlay));
+                    var field = ControlsReader.FocusedField(scaleX, scaleY);
+                    if (field.Secure)
+                    {
+                        Log?.Invoke("action type_text refused: password field");
+                        return (ComputerControlLogic.RefusalMessages.PasswordField, null);
+                    }
+
+                    var screenBounds = await _ui.InvokeAsync(() => _overlay.ScreenBounds);
+                    if (field.FrameDip is { } f &&
+                        f.Right > 0 && f.Bottom > 0 && f.Left < screenBounds.Width && f.Top < screenBounds.Height &&
+                        f.Height < screenBounds.Height * 0.6)
+                    {
+                        await FlyToAsync(new Pt(f.Left + Math.Min(28, f.Width * 0.2), f.Bottom + 2), ct).ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        await _ui.InvokeAsync(() =>
+                        {
+                            if (_overlay.Engine.IsHome) _overlay.Dock();
+                        });
+                    }
+
+                    Log?.Invoke($"action type_text ({text.Length} chars, return={TryGetBool(args, "press_return")})");
+                    await ComputerControl.TypeAsync(
+                        text,
+                        chunk => _ui.BeginInvoke(() => _overlay.TypedEffect(chunk)),
+                        ct).ConfigureAwait(false);
+
+                    if (TryGetBool(args, "press_return"))
+                    {
+                        await Task.Delay(120, ct).ConfigureAwait(false);
+                        ComputerControl.PressKeyCombo(new ComputerControlLogic.ParsedKeyCombo(Array.Empty<ushort>(), 0x0D, false, "↩"));
+                        await _ui.InvokeAsync(() => _overlay.Bubble("↩"));
+                        await Task.Delay(550, ct).ConfigureAwait(false);
+                        return await LookAsync("Typed it and pressed Return.", ct).ConfigureAwait(false);
+                    }
+                    return ("Typed it.", null);
+                }
+
+                case "press_keys":
+                {
+                    var keys = TryGetString(args, "keys").Trim();
+                    if (ComputerControlLogic.IsRefusedShortcut(keys))
+                    {
+                        Log?.Invoke($"action press_keys refused: {keys}");
+                        return (ComputerControlLogic.RefusalMessages.DangerousShortcut, null);
+                    }
+
+                    if (!ComputerControlLogic.TryParseKeyCombo(keys, out var parsed, out var error))
+                        return (error, null);
+
+                    Log?.Invoke($"action press_keys {keys} -> {parsed.DisplayLabel}");
+                    await _ui.InvokeAsync(() =>
+                    {
+                        if (_overlay.Engine.IsHome) _overlay.Dock();
+                    });
+                    ComputerControl.PressKeyCombo(parsed);
+                    await _ui.InvokeAsync(() => _overlay.Bubble(parsed.DisplayLabel));
+                    await Task.Delay(380, ct).ConfigureAwait(false);
+                    return await LookAsync($"Pressed {keys}.", ct).ConfigureAwait(false);
+                }
+
+                case "scroll":
+                {
+                    var amount = TryGetDouble(args, "amount", out var scrollAmt) ? (double?)scrollAmt : null;
+                    var spec = ComputerControlLogic.ComputeScroll(TryGetString(args, "direction"), amount);
+                    var resolved = await ResolveSpotAsync(args, "target_id", "x", "y").ConfigureAwait(false);
+                    var point = resolved?.Point ?? await _ui.InvokeAsync(() =>
+                    {
+                        var b = _overlay.ScreenBounds;
+                        return new Pt(b.Width / 2, b.Height / 2);
+                    });
+
+                    var saved = ComputerControl.GetMousePositionPx();
+                    Log?.Invoke($"action scroll {spec.DirectionName} (dy={spec.Dy}, dx={spec.Dx})");
+                    try
+                    {
+                        await FlyToAsync(point, ct).ConfigureAwait(false);
+                        var pxPt = await _ui.InvokeAsync(() =>
+                        {
+                            _overlay.Bubble(spec.Arrow);
+                            return _overlay.DipToScreenPx(point);
+                        });
+                        await ComputerControl.ScrollAsync(spec, pxPt, ct).ConfigureAwait(false);
+                    }
+                    finally
+                    {
+                        ComputerControl.WarpToPx(saved);
+                    }
+
+                    await Task.Delay(280, ct).ConfigureAwait(false);
+                    return await LookAsync($"Scrolled {spec.DirectionName}.", ct).ConfigureAwait(false);
+                }
+
+                case "drag":
+                {
+                    var fromOpt = await ResolveSpotAsync(args, "from_id", "from_x", "from_y").ConfigureAwait(false);
+                    var toOpt = await ResolveSpotAsync(args, "to_id", "to_x", "to_y").ConfigureAwait(false);
+                    if (fromOpt is not { } from || toOpt is not { } to)
+                        return ("Tell me where to drag from and to (ids or x and y).", null);
+
+                    var saved = ComputerControl.GetMousePositionPx();
+                    Log?.Invoke($"action drag {from.Name} -> {to.Name}");
+                    try
+                    {
+                        await FlyToAsync(from.Point, ct).ConfigureAwait(false);
+                        var fromPx = await _ui.InvokeAsync(() =>
+                        {
+                            _overlay.Engine.Press(0.1, _overlay.CurrentClockNow);
+                            return _overlay.DipToScreenPx(from.Point);
+                        });
+                        ComputerControl.DragBegin(fromPx);
+                        await Task.Delay(120, ct).ConfigureAwait(false);
+
+                        await _ui.InvokeAsync(() =>
+                        {
+                            _overlay.SetDragging(true);
+                            _overlay.FlyTo(to.Point);
+                        });
+                        await Task.Delay(40, ct).ConfigureAwait(false);
+
+                        while (!ct.IsCancellationRequested)
+                        {
+                            var (remaining, tipPx) = await _ui.InvokeAsync(() =>
+                                (_overlay.Engine.TimeToArrive(_overlay.CurrentClockNow), _overlay.DipToScreenPx(_overlay.Engine.Tip)));
+                            if (remaining <= 0) break;
+                            ComputerControl.DragMove(tipPx);
+                            await Task.Delay(16, ct).ConfigureAwait(false);
+                        }
+
+                        var toPx = await _ui.InvokeAsync(() => _overlay.DipToScreenPx(to.Point));
+                        ComputerControl.DragMove(toPx);
+                        await Task.Delay(80, ct).ConfigureAwait(false);
+                        ComputerControl.DragEnd(toPx);
+                        await _ui.InvokeAsync(() => _overlay.SetDragging(false));
+                        await Task.Delay(60, ct).ConfigureAwait(false);
+                    }
+                    finally
+                    {
+                        ComputerControl.AbortDragIfNeeded();
+                        await _ui.InvokeAsync(() => _overlay.SetDragging(false));
+                        ComputerControl.WarpToPx(saved);
+                    }
+
+                    await Task.Delay(280, ct).ConfigureAwait(false);
+                    return await LookAsync("Dragged it.", ct).ConfigureAwait(false);
+                }
+
+                case "open_app":
+                {
+                    var appName = TryGetString(args, "name").Trim();
+                    if (string.IsNullOrEmpty(appName))
+                        return ("Which app?", null);
+
+                    Log?.Invoke($"action open_app {appName}");
+                    await _ui.InvokeAsync(() =>
+                    {
+                        if (_overlay.Engine.IsHome) _overlay.Dock();
+                        _overlay.Bubble($"Opening {appName}");
+                    });
+                    var result = await ComputerControl.OpenAppAsync(appName).ConfigureAwait(false);
+                    await Task.Delay(900, ct).ConfigureAwait(false);
+                    return await LookAsync(result, ct).ConfigureAwait(false);
+                }
+
+                case "open_url":
+                {
+                    var rawUrl = TryGetString(args, "url").Trim();
+                    Log?.Invoke($"action open_url {rawUrl}");
+                    await _ui.InvokeAsync(() =>
+                    {
+                        if (_overlay.Engine.IsHome) _overlay.Dock();
+                    });
+                    var (ok, result, host) = ComputerControl.OpenUrl(rawUrl);
+                    await _ui.InvokeAsync(() => _overlay.Bubble(ok && host is not null ? host : "Hmm"));
+                    await Task.Delay(1100, ct).ConfigureAwait(false);
+                    return await LookAsync(result, ct).ConfigureAwait(false);
+                }
+
+                default:
+                    return ($"Unknown action {name}.", null);
+            }
+        }
+        finally
+        {
+            await _ui.InvokeAsync(AfterAction);
+        }
+    }
+
+    private void TakeControl()
+    {
+        _choreographer.Clear();
+        StopChoreography();
+        _overlay.Engine.GazeOverride = null;
+        _overlay.SpeechTarget = null;
+    }
+
+    private void AfterAction()
+    {
+        _choreographer.HoldAfterAction(Now, 1.5);
+        StartChoreography();
+    }
+
+    private async Task FlyToAsync(Pt point, CancellationToken ct)
+    {
+        await _ui.InvokeAsync(() => _overlay.FlyTo(point));
+        await Task.Delay(40, ct).ConfigureAwait(false); // next frame plans flight
+        var waitSeconds = await _ui.InvokeAsync(() => _overlay.Engine.TimeToArrive(_overlay.CurrentClockNow));
+        if (waitSeconds > 0)
+            await Task.Delay(TimeSpan.FromSeconds(waitSeconds + 0.05), ct).ConfigureAwait(false);
+    }
+
+    private Task<(Pt Point, string Name)?> ResolveSpotAsync(JsonObject? args, string idKey, string xKey, string yKey) =>
+        _ui.InvokeAsync<(Pt Point, string Name)?>(() =>
+        {
+            var id = TryGetString(args, idKey).Trim();
+            if (!string.IsNullOrEmpty(id))
+            {
+                if (Snapshot?.Find(id) is { } target)
+                    return (new Pt(target.Rect.MidX, target.Rect.MidY), target.Text);
+                if (GridMath.TryParseSpotTarget(id, out var sx, out var sy))
+                    return (GridMath.GridPoint(sx, sy, _overlay.ScreenBounds), "that spot");
+            }
+            if (TryGetDouble(args, xKey, out var gx) && TryGetDouble(args, yKey, out var gy))
+                return (GridMath.GridPoint(gx, gy, _overlay.ScreenBounds), "that spot");
+            return null;
+        }).Task;
+
+    private static bool TryGetBool(JsonObject? obj, string key)
+    {
+        var node = obj?[key];
+        if (node is null) return false;
+        try
+        {
+            if (node.GetValue<JsonElement>() is { } el)
+            {
+                if (el.ValueKind == System.Text.Json.JsonValueKind.True) return true;
+                if (el.ValueKind == System.Text.Json.JsonValueKind.False) return false;
+                if (el.ValueKind == System.Text.Json.JsonValueKind.String &&
+                    bool.TryParse(el.GetString(), out var b))
+                    return b;
+            }
+        }
+        catch { /* fall through */ }
+        return false;
     }
 
     private static JsonObject? ParseArgs(string raw)

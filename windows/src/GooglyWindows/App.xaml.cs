@@ -391,8 +391,7 @@ public partial class App : Application
 
     private void StopActions()
     {
-        _host.StopPointingNow();
-        _overlay.Bubble("Stopped", life: 1.4);
+        _host.StopActions();
         Log("stopped by user");
     }
 

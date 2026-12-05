@@ -230,10 +230,30 @@ public sealed class OverlayWindow : Window
 
     private double CurrentNow => _clock.Elapsed.TotalSeconds;
 
+    /// <summary>True when Windows excluded this overlay from desktop screen capture via <c>WDA_EXCLUDEFROMCAPTURE</c>.</summary>
+    public bool ExcludedFromCapture { get; private set; }
+
+    /// <summary>Shared overlay animation clock in seconds (used by M4 cursor arrival timing).</summary>
+    public double CurrentClockNow => CurrentNow;
+
     /// <summary>Flies the cursor to a pinned point in DIPs and wakes the vsync loop immediately.</summary>
     public void FlyTo(Pt point)
     {
         _engine.SetMode(CursorMode.Pinned(point.X, point.Y));
+        _root.InvalidateVisual();
+    }
+
+    /// <summary>Pops the cursor up to peek at the bottom dock anchor during keyboard/app actions.</summary>
+    public void Dock()
+    {
+        _engine.SetMode(CursorMode.Docked);
+        _root.InvalidateVisual();
+    }
+
+    /// <summary>Enables/disables steady straight-line drag timing while dragging with the mouse held.</summary>
+    public void SetDragging(bool dragging)
+    {
+        _engine.Dragging = dragging;
         _root.InvalidateVisual();
     }
 
@@ -559,6 +579,7 @@ public sealed class OverlayWindow : Window
         // everywhere else WndProc returns HTTRANSPARENT so clicks behind the overlay pass straight through.
         var hwnd = new WindowInteropHelper(this).Handle;
         NativeMethods.ApplyNonActivatingToolStyle(hwnd);
+        ExcludedFromCapture = NativeMethods.TryExcludeFromCapture(hwnd);
         HwndSource.FromHwnd(hwnd)?.AddHook(WndProc);
     }
 
@@ -700,6 +721,16 @@ public sealed class OverlayWindow : Window
             return new Pt(dip.X, dip.Y);
         }
         return new Pt(x, y);
+    }
+
+    internal NativeMethods.POINT DipToScreenPx(Pt dip)
+    {
+        if (PresentationSource.FromVisual(this)?.CompositionTarget is { } target)
+        {
+            var px = target.TransformToDevice.Transform(new Point(dip.X, dip.Y));
+            return new NativeMethods.POINT { X = (int)Math.Round(px.X), Y = (int)Math.Round(px.Y) };
+        }
+        return new NativeMethods.POINT { X = (int)Math.Round(dip.X), Y = (int)Math.Round(dip.Y) };
     }
 
     // MARK: Art

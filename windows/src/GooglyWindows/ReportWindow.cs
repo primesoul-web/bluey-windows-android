@@ -91,6 +91,9 @@ public sealed class ReportWindow : Window
 
     public ReportCardState State => _state;
 
+    /// <summary>True when Windows excluded the report card from desktop screen capture.</summary>
+    public bool ExcludedFromCapture { get; private set; }
+
     public void ShowLoading(string question)
     {
         _hasDragged = false;
@@ -147,6 +150,7 @@ public sealed class ReportWindow : Window
         base.OnSourceInitialized(e);
         var hwnd = new WindowInteropHelper(this).Handle;
         NativeMethods.ApplyNonActivatingToolStyle(hwnd);
+        ExcludedFromCapture = NativeMethods.TryExcludeFromCapture(hwnd);
     }
 
     protected override void OnClosed(EventArgs e)

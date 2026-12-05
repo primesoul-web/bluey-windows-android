@@ -2,13 +2,13 @@
 
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
-    <TargetFramework>net10.0-windows</TargetFramework>
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
     <UseWPF>true</UseWPF>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>Bluey</AssemblyName>
     <RootNamespace>GooglyWindows</RootNamespace>
-    <Version>0.4.14</Version>
+    <Version>0.5.0</Version>
     <Product>Bluey for Windows</Product>
     <Description>Bluey host app for Windows — a port of bluey-by-riley (Unlicense).</Description>
     <Copyright>Public domain (Unlicense). Original by rbrown101010.</Copyright>

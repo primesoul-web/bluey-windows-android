@@ -27,11 +27,111 @@ internal static class NativeMethods
     public const uint NIF_ICON = 0x02;
     public const uint NIF_TIP = 0x04;
 
+    public const uint WdaExcludeFromCapture = 0x00000011;
+
+    public const int SM_CXSCREEN = 0;
+    public const int SM_CYSCREEN = 1;
+    public const int SM_XVIRTUALSCREEN = 76;
+    public const int SM_YVIRTUALSCREEN = 77;
+    public const int SM_CXVIRTUALSCREEN = 78;
+    public const int SM_CYVIRTUALSCREEN = 79;
+
+    public const int SW_RESTORE = 9;
+
+    public const uint INPUT_MOUSE = 0;
+    public const uint INPUT_KEYBOARD = 1;
+
+    public const uint MOUSEEVENTF_MOVE = 0x0001;
+    public const uint MOUSEEVENTF_LEFTDOWN = 0x0002;
+    public const uint MOUSEEVENTF_LEFTUP = 0x0004;
+    public const uint MOUSEEVENTF_RIGHTDOWN = 0x0008;
+    public const uint MOUSEEVENTF_RIGHTUP = 0x0010;
+    public const uint MOUSEEVENTF_WHEEL = 0x0800;
+    public const uint MOUSEEVENTF_HWHEEL = 0x1000;
+    public const uint MOUSEEVENTF_VIRTUALDESK = 0x4000;
+    public const uint MOUSEEVENTF_ABSOLUTE = 0x8000;
+
+    public const uint KEYEVENTF_EXTENDEDKEY = 0x0001;
+    public const uint KEYEVENTF_KEYUP = 0x0002;
+    public const uint KEYEVENTF_UNICODE = 0x0004;
+
+    private const int SourceCopyAndCaptureBlt = 0x00CC0020 | 0x40000000;
+    private const uint ProcessQueryLimitedInformation = 0x1000;
+    private const uint TokenQuery = 0x0008;
+    private const int TokenElevationInfoClass = 20;
+
     [StructLayout(LayoutKind.Sequential)]
     public struct POINT
     {
         public int X;
         public int Y;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct INPUT
+    {
+        public uint type;
+        public InputUnion u;
+    }
+
+    [StructLayout(LayoutKind.Explicit)]
+    public struct InputUnion
+    {
+        [FieldOffset(0)] public MOUSEINPUT mi;
+        [FieldOffset(0)] public KEYBDINPUT ki;
+        [FieldOffset(0)] public HARDWAREINPUT hi;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct MOUSEINPUT
+    {
+        public int dx;
+        public int dy;
+        public int mouseData;
+        public uint dwFlags;
+        public uint time;
+        public IntPtr dwExtraInfo;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct KEYBDINPUT
+    {
+        public ushort wVk;
+        public ushort wScan;
+        public uint dwFlags;
+        public uint time;
+        public IntPtr dwExtraInfo;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct HARDWAREINPUT
+    {
+        public uint uMsg;
+        public ushort wParamL;
+        public ushort wParamH;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct BITMAPINFOHEADER
+    {
+        public uint biSize;
+        public int biWidth;
+        public int biHeight;
+        public ushort biPlanes;
+        public ushort biBitCount;
+        public uint biCompression;
+        public uint biSizeImage;
+        public int biXPelsPerMeter;
+        public int biYPelsPerMeter;
+        public uint biClrUsed;
+        public uint biClrImportant;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct BITMAPINFO
+    {
+        public BITMAPINFOHEADER bmiHeader;
+        public uint bmiColors;
     }
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
@@ -70,7 +170,76 @@ internal static class NativeMethods
     public static extern bool GetCursorPos(out POINT lpPoint);
 
     [DllImport("user32.dll")]
+    public static extern bool SetCursorPos(int x, int y);
+
+    [DllImport("user32.dll")]
+    public static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out int lpdwProcessId);
+
+    [DllImport("user32.dll")]
     public static extern bool SetForegroundWindow(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern bool BringWindowToTop(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+
+    [DllImport("kernel32.dll")]
+    private static extern uint GetCurrentThreadId();
+
+    [DllImport("user32.dll")]
+    public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
+    [DllImport("user32.dll")]
+    public static extern bool IsIconic(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    public static extern int GetSystemMetrics(int nIndex);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
+
+    [DllImport("user32.dll")]
+    private static extern bool SetWindowDisplayAffinity(IntPtr hwnd, uint dwAffinity);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetDC(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern int ReleaseDC(IntPtr hWnd, IntPtr hDc);
+
+    [DllImport("gdi32.dll")]
+    private static extern IntPtr CreateCompatibleDC(IntPtr hdc);
+
+    [DllImport("gdi32.dll")]
+    private static extern bool DeleteDC(IntPtr hdc);
+
+    [DllImport("gdi32.dll")]
+    private static extern IntPtr SelectObject(IntPtr hdc, IntPtr h);
+
+    [DllImport("gdi32.dll")]
+    private static extern bool DeleteObject(IntPtr ho);
+
+    [DllImport("gdi32.dll")]
+    private static extern bool BitBlt(IntPtr hdc, int x, int y, int cx, int cy, IntPtr hdcSrc, int x1, int y1, int rop);
+
+    [DllImport("gdi32.dll")]
+    private static extern IntPtr CreateDIBSection(IntPtr hdc, ref BITMAPINFO pbmi, uint usage, out IntPtr ppvBits, IntPtr hSection, uint offset);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr OpenProcess(uint dwDesiredAccess, bool bInheritHandle, int dwProcessId);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool CloseHandle(IntPtr hObject);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool OpenProcessToken(IntPtr processHandle, uint desiredAccess, out IntPtr tokenHandle);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool GetTokenInformation(IntPtr tokenHandle, int tokenInformationClass, out int tokenInformation, int tokenInformationLength, out int returnLength);
 
     [DllImport("user32.dll")]
     public static extern bool DestroyIcon(IntPtr hIcon);
@@ -88,5 +257,133 @@ internal static class NativeMethods
         const int wsExToolWindow = 0x00000080;
         const int wsExNoActivate = 0x08000000;
         _ = SetWindowLong(hwnd, gwlExStyle, GetWindowLong(hwnd, gwlExStyle) | wsExToolWindow | wsExNoActivate);
+    }
+
+    /// <summary>Reliably brings another app's window forward even when Bluey itself holds no foreground lock.</summary>
+    public static void BringWindowForward(IntPtr targetHwnd)
+    {
+        if (targetHwnd == IntPtr.Zero) return;
+        if (IsIconic(targetHwnd)) ShowWindow(targetHwnd, SW_RESTORE);
+
+        var fg = GetForegroundWindow();
+        var fgThread = fg != IntPtr.Zero ? GetWindowThreadProcessId(fg, out _) : 0;
+        var myThread = GetCurrentThreadId();
+        var attached = fgThread != 0 && fgThread != myThread && AttachThreadInput(myThread, fgThread, true);
+        try
+        {
+            _ = BringWindowToTop(targetHwnd);
+            _ = SetForegroundWindow(targetHwnd);
+        }
+        finally
+        {
+            if (attached) AttachThreadInput(myThread, fgThread, false);
+        }
+    }
+
+    /// <summary>Excludes a Bluey window from desktop captures cleanly on Win10 2004+ without flashing a border.</summary>
+    public static bool TryExcludeFromCapture(IntPtr hwnd)
+    {
+        try
+        {
+            return hwnd != IntPtr.Zero && SetWindowDisplayAffinity(hwnd, WdaExcludeFromCapture);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>Returns true if process <paramref name="pid"/> runs elevated (Administrator UAC token).</summary>
+    public static bool? IsProcessElevated(int pid)
+    {
+        var proc = OpenProcess(ProcessQueryLimitedInformation, false, pid);
+        if (proc == IntPtr.Zero)
+        {
+            // ERROR_ACCESS_DENIED (5) to a privileged/protected process indicates higher integrity level than current process.
+            return Marshal.GetLastWin32Error() == 5 ? true : null;
+        }
+        try
+        {
+            if (!OpenProcessToken(proc, TokenQuery, out var token)) return null;
+            try
+            {
+                return GetTokenInformation(token, TokenElevationInfoClass, out var elevated, sizeof(int), out _)
+                    ? elevated != 0
+                    : null;
+            }
+            finally
+            {
+                CloseHandle(token);
+            }
+        }
+        finally
+        {
+            CloseHandle(proc);
+        }
+    }
+
+    /// <summary>Captures the primary display into a top-down 32-bpp BGRA buffer (physical pixels).</summary>
+    public static byte[]? CapturePrimaryScreenBgra(out int width, out int height)
+    {
+        width = GetSystemMetrics(SM_CXSCREEN);
+        height = GetSystemMetrics(SM_CYSCREEN);
+        if (width <= 0 || height <= 0) return null;
+
+        var screenDc = GetDC(IntPtr.Zero);
+        if (screenDc == IntPtr.Zero) return null;
+        try
+        {
+            var memDc = CreateCompatibleDC(screenDc);
+            if (memDc == IntPtr.Zero) return null;
+            try
+            {
+                var bmi = new BITMAPINFO
+                {
+                    bmiHeader = new BITMAPINFOHEADER
+                    {
+                        biSize = (uint)Marshal.SizeOf<BITMAPINFOHEADER>(),
+                        biWidth = width,
+                        biHeight = -height, // top-down
+                        biPlanes = 1,
+                        biBitCount = 32,
+                        biCompression = 0, // BI_RGB
+                    },
+                };
+                var dib = CreateDIBSection(memDc, ref bmi, 0, out var bits, IntPtr.Zero, 0);
+                if (dib == IntPtr.Zero || bits == IntPtr.Zero) return null;
+                try
+                {
+                    var old = SelectObject(memDc, dib);
+                    try
+                    {
+                        if (!BitBlt(memDc, 0, 0, width, height, screenDc, 0, 0, SourceCopyAndCaptureBlt))
+                            return null;
+                    }
+                    finally
+                    {
+                        SelectObject(memDc, old);
+                    }
+
+                    var buffer = new byte[width * height * 4];
+                    Marshal.Copy(bits, buffer, 0, buffer.Length);
+                    // Force opaque alpha so WPF BitmapSource & WinRT SoftwareBitmap treat desktop pixels cleanly.
+                    for (var i = 3; i < buffer.Length; i += 4)
+                        buffer[i] = 255;
+                    return buffer;
+                }
+                finally
+                {
+                    DeleteObject(dib);
+                }
+            }
+            finally
+            {
+                DeleteDC(memDc);
+            }
+        }
+        finally
+        {
+            ReleaseDC(IntPtr.Zero, screenDc);
+        }
     }
 }
