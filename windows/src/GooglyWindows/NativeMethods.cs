@@ -36,7 +36,17 @@ internal static class NativeMethods
     public const int SM_CXVIRTUALSCREEN = 78;
     public const int SM_CYVIRTUALSCREEN = 79;
 
+    public const int SW_SHOW = 5;
     public const int SW_RESTORE = 9;
+    public const uint GA_ROOT = 2;
+    public const int GWL_EXSTYLE = -20;
+    public const int WS_EX_TOOLWINDOW = 0x00000080;
+    public const uint SWP_NOSIZE = 0x0001;
+    public const uint SWP_NOMOVE = 0x0002;
+    public const uint SWP_NOACTIVATE = 0x0010;
+    public const uint SWP_SHOWWINDOW = 0x0040;
+    public static readonly IntPtr HwndTopMost = new(-1);
+    public static readonly IntPtr HwndNoTopMost = new(-2);
 
     public const uint INPUT_MOUSE = 0;
     public const uint INPUT_KEYBOARD = 1;
@@ -59,6 +69,19 @@ internal static class NativeMethods
     private const uint ProcessQueryLimitedInformation = 0x1000;
     private const uint TokenQuery = 0x0008;
     private const int TokenElevationInfoClass = 20;
+
+    public readonly record struct VisibleWindowInfo(IntPtr Hwnd, int ProcessId, string ProcessName, string Title, string ClassName, bool Minimized);
+
+    private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct RECT
+    {
+        public int Left;
+        public int Top;
+        public int Right;
+        public int Bottom;
+    }
 
     [StructLayout(LayoutKind.Sequential)]
     public struct POINT
@@ -197,6 +220,42 @@ internal static class NativeMethods
     public static extern bool IsIconic(IntPtr hWnd);
 
     [DllImport("user32.dll")]
+    public static extern bool IsWindowVisible(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    public static extern IntPtr GetShellWindow();
+
+    [DllImport("user32.dll")]
+    public static extern IntPtr WindowFromPoint(POINT point);
+
+    [DllImport("user32.dll")]
+    public static extern IntPtr GetAncestor(IntPtr hwnd, uint gaFlags);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int GetWindowText(IntPtr hWnd, System.Text.StringBuilder lpString, int nMaxCount);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int GetClassName(IntPtr hWnd, System.Text.StringBuilder lpClassName, int nMaxCount);
+
+    [DllImport("user32.dll")]
+    private static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out int pvAttribute, int cbAttribute);
+
+    [DllImport("user32.dll")]
+    private static extern bool AllowSetForegroundWindow(int dwProcessId);
+
+    [DllImport("user32.dll")]
+    private static extern void SwitchToThisWindow(IntPtr hWnd, bool fAltTab);
+
+    [DllImport("user32.dll")]
+    private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int x, int y, int cx, int cy, uint uFlags);
+
+    [DllImport("user32.dll")]
     public static extern int GetSystemMetrics(int nIndex);
 
     [DllImport("user32.dll", SetLastError = true)]
@@ -259,25 +318,150 @@ internal static class NativeMethods
         _ = SetWindowLong(hwnd, gwlExStyle, GetWindowLong(hwnd, gwlExStyle) | wsExToolWindow | wsExNoActivate);
     }
 
-    /// <summary>Reliably brings another app's window forward even when Bluey itself holds no foreground lock.</summary>
-    public static void BringWindowForward(IntPtr targetHwnd)
+    /// <summary>True for shell, desktop, or taskbar windows (not user desktop app windows or Bluey).</summary>
+    public static bool IsShellOrDesktopWindow(IntPtr hwnd)
     {
-        if (targetHwnd == IntPtr.Zero) return;
-        if (IsIconic(targetHwnd)) ShowWindow(targetHwnd, SW_RESTORE);
+        if (hwnd == IntPtr.Zero || hwnd == GetShellWindow()) return false;
+        var cls = ReadWindowClass(hwnd);
+        return cls.Equals("Shell_TrayWnd", StringComparison.OrdinalIgnoreCase) ||
+               cls.Equals("Shell_SecondaryTrayWnd", StringComparison.OrdinalIgnoreCase) ||
+               cls.Equals("NotifyIconOverflowWindow", StringComparison.OrdinalIgnoreCase) ||
+               cls.Equals("Progman", StringComparison.OrdinalIgnoreCase) ||
+               cls.Equals("WorkerW", StringComparison.OrdinalIgnoreCase);
+    }
 
+    /// <summary>True for shell, desktop, taskbar, or Bluey's own windows that shouldn't receive arbitrary keyboard shortcuts.</summary>
+    public static bool IsSystemShellOrSelfWindow(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero || hwnd == GetShellWindow()) return true;
+        _ = GetWindowThreadProcessId(hwnd, out var pid);
+        if (pid <= 0 || pid == Environment.ProcessId) return true;
+        return IsShellOrDesktopWindow(hwnd);
+    }
+
+    public static string ReadWindowTitle(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero) return "";
+        var sb = new System.Text.StringBuilder(256);
+        _ = GetWindowText(hwnd, sb, sb.Capacity);
+        return sb.ToString().Trim();
+    }
+
+    public static string ReadWindowClass(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero) return "";
+        var sb = new System.Text.StringBuilder(128);
+        _ = GetClassName(hwnd, sb, sb.Capacity);
+        return sb.ToString().Trim();
+    }
+
+    /// <summary>Enumerates visible desktop app windows in front-to-back Z-order, excluding cloaked UWP background windows, tool windows, shell chrome, and Bluey.</summary>
+    public static IReadOnlyList<VisibleWindowInfo> EnumerateVisibleAppWindows(bool includeMinimized = false)
+    {
+        var list = new List<VisibleWindowInfo>();
+        var shell = GetShellWindow();
+        var myPid = Environment.ProcessId;
+        var procNames = new Dictionary<int, string>();
+
+        _ = EnumWindows((hwnd, lParam) =>
+        {
+            if (hwnd == IntPtr.Zero || hwnd == shell || !IsWindowVisible(hwnd))
+                return true;
+
+            var minimized = IsIconic(hwnd);
+            if (minimized && !includeMinimized)
+                return true;
+
+            if ((GetWindowLong(hwnd, GWL_EXSTYLE) & WS_EX_TOOLWINDOW) != 0)
+                return true;
+
+            const int dwmaCloaked = 14;
+            if (DwmGetWindowAttribute(hwnd, dwmaCloaked, out var cloaked, sizeof(int)) == 0 && cloaked != 0)
+                return true;
+
+            if (!minimized && (!GetWindowRect(hwnd, out var rect) || (rect.Right - rect.Left) < 80 || (rect.Bottom - rect.Top) < 60))
+                return true;
+
+            var title = ReadWindowTitle(hwnd);
+            if (string.IsNullOrEmpty(title))
+                return true;
+
+            var cls = ReadWindowClass(hwnd);
+            if (cls.Equals("Shell_TrayWnd", StringComparison.OrdinalIgnoreCase) ||
+                cls.Equals("Shell_SecondaryTrayWnd", StringComparison.OrdinalIgnoreCase) ||
+                cls.Equals("Progman", StringComparison.OrdinalIgnoreCase) ||
+                cls.Equals("WorkerW", StringComparison.OrdinalIgnoreCase) ||
+                cls.Equals("NotifyIconOverflowWindow", StringComparison.OrdinalIgnoreCase))
+                return true;
+
+            _ = GetWindowThreadProcessId(hwnd, out var pid);
+            if (pid <= 0 || pid == myPid)
+                return true;
+
+            if (!procNames.TryGetValue(pid, out var pname))
+            {
+                pname = "";
+                try
+                {
+                    using var proc = System.Diagnostics.Process.GetProcessById(pid);
+                    pname = proc.ProcessName;
+                }
+                catch { /* transient process */ }
+                procNames[pid] = pname;
+            }
+
+            list.Add(new VisibleWindowInfo(hwnd, pid, pname, title, cls, minimized));
+            return true;
+        }, IntPtr.Zero);
+
+        return list;
+    }
+
+    /// <summary>Reliably brings another app's window forward even when Bluey or another app holds the foreground lock.</summary>
+    public static bool BringWindowForward(IntPtr targetHwnd)
+    {
+        if (targetHwnd == IntPtr.Zero) return false;
+        if (IsIconic(targetHwnd))
+            ShowWindow(targetHwnd, SW_RESTORE);
+        else if (!IsWindowVisible(targetHwnd))
+            ShowWindow(targetHwnd, SW_SHOW);
+
+        _ = AllowSetForegroundWindow(-1);
         var fg = GetForegroundWindow();
         var fgThread = fg != IntPtr.Zero ? GetWindowThreadProcessId(fg, out _) : 0;
+        var targetThread = GetWindowThreadProcessId(targetHwnd, out _);
         var myThread = GetCurrentThreadId();
-        var attached = fgThread != 0 && fgThread != myThread && AttachThreadInput(myThread, fgThread, true);
+        var attachedFg = fgThread != 0 && fgThread != myThread && AttachThreadInput(myThread, fgThread, true);
+        var attachedTarget = targetThread != 0 && targetThread != myThread && targetThread != fgThread && AttachThreadInput(myThread, targetThread, true);
         try
         {
             _ = BringWindowToTop(targetHwnd);
             _ = SetForegroundWindow(targetHwnd);
+            if (GetForegroundWindow() != targetHwnd)
+                SwitchToThisWindow(targetHwnd, fAltTab: true);
         }
         finally
         {
-            if (attached) AttachThreadInput(myThread, fgThread, false);
+            if (attachedTarget) AttachThreadInput(myThread, targetThread, false);
+            if (attachedFg) AttachThreadInput(myThread, fgThread, false);
         }
+
+        if (GetForegroundWindow() != targetHwnd)
+        {
+            // Synthesize a harmless Alt key-up to release Windows foreground lock + briefly nudge TopMost off/on.
+            var altUp = new INPUT
+            {
+                type = INPUT_KEYBOARD,
+                u = new InputUnion { ki = new KEYBDINPUT { wVk = 0x12, dwFlags = KEYEVENTF_KEYUP } },
+            };
+            _ = SendInput(1, [altUp], Marshal.SizeOf<INPUT>());
+            _ = SetWindowPos(targetHwnd, HwndTopMost, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+            _ = SetWindowPos(targetHwnd, HwndNoTopMost, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+            _ = BringWindowToTop(targetHwnd);
+            _ = SetForegroundWindow(targetHwnd);
+        }
+
+        return GetForegroundWindow() == targetHwnd;
     }
 
     /// <summary>Excludes a Bluey window from desktop captures cleanly on Win10 2004+ without flashing a border.</summary>

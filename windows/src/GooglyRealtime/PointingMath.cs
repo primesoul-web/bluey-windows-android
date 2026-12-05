@@ -410,17 +410,17 @@ public readonly record struct ChoreographStep(ChoreographKind Kind, Pt Spot, Rec
 }
 
 /// <summary>
-/// FIFO pointing queue and return-home scheduler (port of <c>RealtimeHost.swift</c> lines 498–566):
-/// flights reserve <c>1.0 s</c> + <c>2.2 s</c> minimum hold, stay pinned while speaking/reading,
-/// and return home <c>1.2 s</c> after quiet once <c>stop_pointing</c> was requested or after
-/// <c>5.0 s</c> idle.
+/// FIFO pointing queue and return-home scheduler (adapted from <c>RealtimeHost.swift</c>):
+/// flights reserve <c>0.9 s</c> + <c>1.0 s</c> minimum hold, stay pinned briefly while speaking/reading,
+/// and return home <c>0.35 s</c> after quiet once <c>stop_pointing</c> was requested or after
+/// <c>2.4 s</c> idle so Bluey never lingers on screen longer than needed.
 /// </summary>
 public sealed class PointingChoreographer
 {
-    public const double FlightSeconds = 1.0;
-    public const double MinimumHoldSeconds = 2.2;
-    public const double HomeAfterStopSeconds = 1.2;
-    public const double IdleHomeSeconds = 5.0;
+    public const double FlightSeconds = 0.9;
+    public const double MinimumHoldSeconds = 1.0;
+    public const double HomeAfterStopSeconds = 0.35;
+    public const double IdleHomeSeconds = 2.4;
 
     private readonly Queue<(Pt Spot, RectBox Thing)> _queue = new();
     private double _holdUntil;
@@ -464,7 +464,7 @@ public sealed class PointingChoreographer
     }
 
     /// <summary>Called after an action tool finishes to hold briefly before drifting home.</summary>
-    public void HoldAfterAction(double now, double seconds = 1.5)
+    public void HoldAfterAction(double now, double seconds = 0.9)
     {
         _holdUntil = now + seconds;
         if (!Speaking) _quietSince = now;

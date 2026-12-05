@@ -40,7 +40,9 @@ public sealed class RealtimeHost
 
     private DispatcherTimer? _captionClear;
     private DispatcherTimer? _readingDone;
+    private DispatcherTimer? _pointingDone;
     private DispatcherTimer? _choreographyTimer;
+    private IntPtr _lastTargetHwnd;
     private double _lastReadSeconds = 6.0;
     private bool _dismissedCurrentTurn;
     private string? _lastShownCaption;
@@ -86,7 +88,10 @@ public sealed class RealtimeHost
             _dismissedCaption = _lastShownCaption;
             _readingDone?.Stop();
             _readingDone = null;
+            _pointingDone?.Stop();
+            _pointingDone = null;
             SetSpeaking(false);
+            RequestHome();
         };
     }
 
@@ -123,6 +128,8 @@ public sealed class RealtimeHost
                 var text = (packet.Text ?? "").Trim();
                 _readingDone?.Stop();
                 _readingDone = null;
+                _pointingDone?.Stop();
+                _pointingDone = null;
                 if (text.Length == 0)
                 {
                     // A fresh hold-to-ask cleared the bubble: lift any previous dismiss suppression.
@@ -235,6 +242,8 @@ public sealed class RealtimeHost
             _lastShownCaption = null;
             _readingDone?.Stop();
             _readingDone = null;
+            _pointingDone?.Stop();
+            _pointingDone = null;
             StopChoreography();
             _overlay.SpeechTarget = null;
             _overlay.GoHome();
@@ -343,11 +352,33 @@ public sealed class RealtimeHost
         {
             _readingDone = null;
             timer.Stop();
+            _pointingDone?.Stop();
+            _pointingDone = null;
             SetSpeaking(false);
             ShowCaption(null, forSeconds: 0);
+            if (_choreographer.PendingCount == 0 && !_overlay.Engine.IsHome)
+                RequestHome();
         };
         _readingDone = timer;
         timer.Start();
+
+        // Release pointing focus shortly after speech ends so Bluey doesn't hover over apps for 15+ seconds,
+        // while keeping the readable caption bubble docked above his phone icon for the full read timer.
+        _pointingDone?.Stop();
+        var pointTimer = new DispatcherTimer
+        {
+            Interval = TimeSpan.FromSeconds(Math.Clamp(_lastReadSeconds * 0.25, 0.45, 1.4)),
+        };
+        pointTimer.Tick += (_, _) =>
+        {
+            _pointingDone = null;
+            pointTimer.Stop();
+            SetSpeaking(false);
+            if (_choreographer.PendingCount == 0 && !_overlay.Engine.IsHome)
+                RequestHome();
+        };
+        _pointingDone = pointTimer;
+        pointTimer.Start();
     }
 
     private void ShowCaption(string? text, double forSeconds)
@@ -490,6 +521,8 @@ public sealed class RealtimeHost
         {
             var cap = await ScreenReader.CaptureAsync(_overlay, _reports, ct).ConfigureAwait(false);
             Snapshot = cap.Snapshot;
+            if (cap.TargetHwnd != IntPtr.Zero)
+                _lastTargetHwnd = cap.TargetHwnd;
             var mouseDip = await _ui.InvokeAsync(() =>
             {
                 var px = ComputerControl.GetMousePositionPx();
@@ -532,26 +565,17 @@ public sealed class RealtimeHost
 
                     var right = TryGetBool(args, "right");
                     var count = TryGetBool(args, "double") ? 2 : 1;
-                    var saved = ComputerControl.GetMousePositionPx();
                     Log?.Invoke($"action click ({(right ? "right" : count == 2 ? "double" : "left")}) on {target.Name}");
-                    try
+                    await FlyToAsync(target.Point, ct).ConfigureAwait(false);
+                    var clickPx = await _ui.InvokeAsync(() =>
                     {
-                        await FlyToAsync(target.Point, ct).ConfigureAwait(false);
-                        var clickPx = await _ui.InvokeAsync(() =>
-                        {
-                            _overlay.ClickEffect(target.Point, right);
-                            return _overlay.DipToScreenPx(target.Point);
-                        });
-                        await Task.Delay(90, ct).ConfigureAwait(false);
-                        await ComputerControl.ClickAsync(clickPx, right, count, ct).ConfigureAwait(false);
-                        await Task.Delay(60, ct).ConfigureAwait(false);
-                    }
-                    finally
-                    {
-                        ComputerControl.WarpToPx(saved);
-                    }
+                        _overlay.ClickEffect(target.Point, right);
+                        return _overlay.DipToScreenPx(target.Point);
+                    });
+                    await Task.Delay(40, ct).ConfigureAwait(false);
+                    await ComputerControl.ClickAsync(clickPx, right, count, _lastTargetHwnd, ct).ConfigureAwait(false);
 
-                    await Task.Delay(380, ct).ConfigureAwait(false);
+                    await Task.Delay(320, ct).ConfigureAwait(false);
                     var verb = right ? "Right-clicked" : count == 2 ? "Double-clicked" : "Clicked";
                     return await LookAsync($"{verb} {(target.Name == "that spot" ? "there" : $"\"{target.Name}\"")}.", ct).ConfigureAwait(false);
                 }
@@ -562,6 +586,7 @@ public sealed class RealtimeHost
                     if (string.IsNullOrEmpty(text))
                         return ("Nothing to type.", null);
 
+                    await ComputerControl.EnsureKeyboardTargetForegroundAsync(_lastTargetHwnd, ct).ConfigureAwait(false);
                     var (scaleX, scaleY) = await _ui.InvokeAsync(() => ScreenReader.GetPrimaryScale(_overlay));
                     var field = ControlsReader.FocusedField(scaleX, scaleY);
                     if (field.Secure)
@@ -593,10 +618,11 @@ public sealed class RealtimeHost
 
                     if (TryGetBool(args, "press_return"))
                     {
-                        await Task.Delay(120, ct).ConfigureAwait(false);
+                        await Task.Delay(100, ct).ConfigureAwait(false);
+                        await ComputerControl.EnsureKeyboardTargetForegroundAsync(_lastTargetHwnd, ct).ConfigureAwait(false);
                         ComputerControl.PressKeyCombo(new ComputerControlLogic.ParsedKeyCombo(Array.Empty<ushort>(), 0x0D, false, "↩"));
                         await _ui.InvokeAsync(() => _overlay.Bubble("↩"));
-                        await Task.Delay(550, ct).ConfigureAwait(false);
+                        await Task.Delay(480, ct).ConfigureAwait(false);
                         return await LookAsync("Typed it and pressed Return.", ct).ConfigureAwait(false);
                     }
                     return ("Typed it.", null);
@@ -619,6 +645,7 @@ public sealed class RealtimeHost
                     {
                         if (_overlay.Engine.IsHome) _overlay.Dock();
                     });
+                    await ComputerControl.EnsureKeyboardTargetForegroundAsync(_lastTargetHwnd, ct).ConfigureAwait(false);
                     ComputerControl.PressKeyCombo(parsed);
                     await _ui.InvokeAsync(() => _overlay.Bubble(parsed.DisplayLabel));
                     await Task.Delay(380, ct).ConfigureAwait(false);
@@ -636,24 +663,16 @@ public sealed class RealtimeHost
                         return new Pt(b.Width / 2, b.Height / 2);
                     });
 
-                    var saved = ComputerControl.GetMousePositionPx();
                     Log?.Invoke($"action scroll {spec.DirectionName} (dy={spec.Dy}, dx={spec.Dx})");
-                    try
+                    await FlyToAsync(point, ct).ConfigureAwait(false);
+                    var pxPt = await _ui.InvokeAsync(() =>
                     {
-                        await FlyToAsync(point, ct).ConfigureAwait(false);
-                        var pxPt = await _ui.InvokeAsync(() =>
-                        {
-                            _overlay.Bubble(spec.Arrow);
-                            return _overlay.DipToScreenPx(point);
-                        });
-                        await ComputerControl.ScrollAsync(spec, pxPt, ct).ConfigureAwait(false);
-                    }
-                    finally
-                    {
-                        ComputerControl.WarpToPx(saved);
-                    }
+                        _overlay.Bubble(spec.Arrow);
+                        return _overlay.DipToScreenPx(point);
+                    });
+                    await ComputerControl.ScrollAsync(spec, pxPt, _lastTargetHwnd, ct).ConfigureAwait(false);
 
-                    await Task.Delay(280, ct).ConfigureAwait(false);
+                    await Task.Delay(250, ct).ConfigureAwait(false);
                     return await LookAsync($"Scrolled {spec.DirectionName}.", ct).ConfigureAwait(false);
                 }
 
@@ -664,47 +683,22 @@ public sealed class RealtimeHost
                     if (fromOpt is not { } from || toOpt is not { } to)
                         return ("Tell me where to drag from and to (ids or x and y).", null);
 
-                    var saved = ComputerControl.GetMousePositionPx();
                     Log?.Invoke($"action drag {from.Name} -> {to.Name}");
+                    await FlyToAsync(from.Point, ct).ConfigureAwait(false);
+                    var (fromPx, toPx) = await _ui.InvokeAsync(() =>
+                    {
+                        _overlay.Engine.Press(0.1, _overlay.CurrentClockNow);
+                        _overlay.SetDragging(true);
+                        _overlay.FlyTo(to.Point);
+                        return (_overlay.DipToScreenPx(from.Point), _overlay.DipToScreenPx(to.Point));
+                    });
                     try
                     {
-                        await FlyToAsync(from.Point, ct).ConfigureAwait(false);
-                        var fromPx = await _ui.InvokeAsync(() =>
-                        {
-                            _overlay.Engine.Press(0.1, _overlay.CurrentClockNow);
-                            return _overlay.DipToScreenPx(from.Point);
-                        });
-                        ComputerControl.DragBegin(fromPx);
-                        await Task.Delay(120, ct).ConfigureAwait(false);
-
-                        await _ui.InvokeAsync(() =>
-                        {
-                            _overlay.SetDragging(true);
-                            _overlay.FlyTo(to.Point);
-                        });
-                        await Task.Delay(40, ct).ConfigureAwait(false);
-
-                        while (!ct.IsCancellationRequested)
-                        {
-                            var (remaining, tipPx) = await _ui.InvokeAsync(() =>
-                                (_overlay.Engine.TimeToArrive(_overlay.CurrentClockNow), _overlay.DipToScreenPx(_overlay.Engine.Tip)));
-                            if (remaining <= 0) break;
-                            ComputerControl.DragMove(tipPx);
-                            await Task.Delay(16, ct).ConfigureAwait(false);
-                        }
-
-                        var toPx = await _ui.InvokeAsync(() => _overlay.DipToScreenPx(to.Point));
-                        ComputerControl.DragMove(toPx);
-                        await Task.Delay(80, ct).ConfigureAwait(false);
-                        ComputerControl.DragEnd(toPx);
-                        await _ui.InvokeAsync(() => _overlay.SetDragging(false));
-                        await Task.Delay(60, ct).ConfigureAwait(false);
+                        await ComputerControl.PerformDragAsync(fromPx, toPx, _lastTargetHwnd, ct).ConfigureAwait(false);
                     }
                     finally
                     {
-                        ComputerControl.AbortDragIfNeeded();
                         await _ui.InvokeAsync(() => _overlay.SetDragging(false));
-                        ComputerControl.WarpToPx(saved);
                     }
 
                     await Task.Delay(280, ct).ConfigureAwait(false);
@@ -723,8 +717,10 @@ public sealed class RealtimeHost
                         if (_overlay.Engine.IsHome) _overlay.Dock();
                         _overlay.Bubble($"Opening {appName}");
                     });
-                    var result = await ComputerControl.OpenAppAsync(appName).ConfigureAwait(false);
-                    await Task.Delay(900, ct).ConfigureAwait(false);
+                    var (result, appHwnd) = await ComputerControl.OpenAppAsync(appName, ct).ConfigureAwait(false);
+                    if (appHwnd != IntPtr.Zero)
+                        _lastTargetHwnd = appHwnd;
+                    await Task.Delay(250, ct).ConfigureAwait(false);
                     return await LookAsync(result, ct).ConfigureAwait(false);
                 }
 
@@ -736,9 +732,11 @@ public sealed class RealtimeHost
                     {
                         if (_overlay.Engine.IsHome) _overlay.Dock();
                     });
-                    var (ok, result, host) = ComputerControl.OpenUrl(rawUrl);
+                    var (ok, result, host, browserHwnd) = await ComputerControl.OpenUrlAsync(rawUrl, ct).ConfigureAwait(false);
+                    if (browserHwnd != IntPtr.Zero)
+                        _lastTargetHwnd = browserHwnd;
                     await _ui.InvokeAsync(() => _overlay.Bubble(ok && host is not null ? host : "Hmm"));
-                    await Task.Delay(1100, ct).ConfigureAwait(false);
+                    await Task.Delay(300, ct).ConfigureAwait(false);
                     return await LookAsync(result, ct).ConfigureAwait(false);
                 }
 
@@ -755,6 +753,8 @@ public sealed class RealtimeHost
     private void TakeControl()
     {
         _choreographer.Clear();
+        _pointingDone?.Stop();
+        _pointingDone = null;
         StopChoreography();
         _overlay.Engine.GazeOverride = null;
         _overlay.SpeechTarget = null;
@@ -762,8 +762,8 @@ public sealed class RealtimeHost
 
     private void AfterAction()
     {
-        _choreographer.HoldAfterAction(Now, 1.5);
-        StartChoreography();
+        _choreographer.HoldAfterAction(Now, 0.9);
+        RequestHome();
     }
 
     private async Task FlyToAsync(Pt point, CancellationToken ct)

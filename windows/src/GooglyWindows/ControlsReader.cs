@@ -11,7 +11,11 @@ namespace GooglyWindows;
 /// </summary>
 internal static class ControlsReader
 {
-    public readonly record struct ReadResult(string? AppName, IReadOnlyList<ScreenControl> Controls, bool BlockedByAdmin);
+    public readonly record struct ReadResult(
+        string? AppName,
+        IReadOnlyList<ScreenControl> Controls,
+        bool BlockedByAdmin,
+        IntPtr TargetHwnd = default);
     public readonly record struct FocusedFieldInfo(RectBox? FrameDip, bool Secure);
 
     private const int MaxVisited = 5000;
@@ -19,11 +23,24 @@ internal static class ControlsReader
     private static readonly bool CurrentProcessElevated =
         NativeMethods.IsProcessElevated(Environment.ProcessId) == true;
 
-    public static bool IsForegroundBlockedByAdmin()
+    /// <summary>Resolves the active desktop app window, falling back to topmost visible app window when foreground is empty, Bluey, Desktop, or Taskbar.</summary>
+    public static (IntPtr Hwnd, int Pid) ResolveActiveWindow()
     {
         var fg = NativeMethods.GetForegroundWindow();
-        if (fg == IntPtr.Zero) return false;
-        _ = NativeMethods.GetWindowThreadProcessId(fg, out var pid);
+        if (!NativeMethods.IsSystemShellOrSelfWindow(fg))
+        {
+            _ = NativeMethods.GetWindowThreadProcessId(fg, out var pid);
+            if (pid > 0 && pid != Environment.ProcessId)
+                return (fg, pid);
+        }
+
+        var top = NativeMethods.EnumerateVisibleAppWindows(includeMinimized: false).FirstOrDefault();
+        return top.Hwnd != IntPtr.Zero ? (top.Hwnd, top.ProcessId) : (IntPtr.Zero, 0);
+    }
+
+    public static bool IsForegroundBlockedByAdmin()
+    {
+        var (_, pid) = ResolveActiveWindow();
         if (pid <= 0 || pid == Environment.ProcessId) return false;
         return !CurrentProcessElevated && NativeMethods.IsProcessElevated(pid) == true;
     }
@@ -35,17 +52,14 @@ internal static class ControlsReader
         int limit = ScreenLayoutMath.MaxControls,
         int budgetMs = 450)
     {
-        var fg = NativeMethods.GetForegroundWindow();
-        if (fg == IntPtr.Zero) return new ReadResult(null, Array.Empty<ScreenControl>(), false);
-
-        _ = NativeMethods.GetWindowThreadProcessId(fg, out var pid);
-        if (pid <= 0 || pid == Environment.ProcessId)
+        var (fg, pid) = ResolveActiveWindow();
+        if (fg == IntPtr.Zero || pid <= 0 || pid == Environment.ProcessId)
             return new ReadResult(null, Array.Empty<ScreenControl>(), false);
 
         var blockedByAdmin = !CurrentProcessElevated && NativeMethods.IsProcessElevated(pid) == true;
         var appName = ResolveAppName(fg, pid);
         if (blockedByAdmin)
-            return new ReadResult(appName, Array.Empty<ScreenControl>(), true);
+            return new ReadResult(appName, Array.Empty<ScreenControl>(), true, fg);
 
         AutomationElement root;
         try
@@ -54,7 +68,7 @@ internal static class ControlsReader
         }
         catch
         {
-            return new ReadResult(appName, Array.Empty<ScreenControl>(), false);
+            return new ReadResult(appName, Array.Empty<ScreenControl>(), false, fg);
         }
 
         if (string.Equals(appName, "ApplicationFrameHost", StringComparison.OrdinalIgnoreCase))
@@ -125,7 +139,54 @@ internal static class ControlsReader
         }
 
         var controls = ScreenLayoutMath.BuildControls(rawControls, screenDip, limit);
-        return new ReadResult(appName, controls, false);
+        return new ReadResult(appName, controls, false, fg);
+    }
+
+    /// <summary>Attempts a cursor-free UIA scroll at physical point <paramref name="pxPt"/> and returns true only if scroll position visibly changed.</summary>
+    public static bool TryScrollViaUia(int pxX, int pxY, int dx, int dy)
+    {
+        try
+        {
+            var el = AutomationElement.FromPoint(new Point(pxX, pxY));
+            var walker = TreeWalker.ControlViewWalker;
+            for (var depth = 0; depth < 8 && el is not null; depth++)
+            {
+                if (el.TryGetCurrentPattern(ScrollPattern.Pattern, out var spObj) && spObj is ScrollPattern sp)
+                {
+                    var cur = sp.Current;
+                    if (dy != 0 && cur.VerticallyScrollable)
+                    {
+                        var before = cur.VerticalScrollPercent;
+                        var amount = Math.Abs(dy) >= 600
+                            ? (dy > 0 ? ScrollAmount.LargeIncrement : ScrollAmount.LargeDecrement)
+                            : (dy > 0 ? ScrollAmount.SmallIncrement : ScrollAmount.SmallDecrement);
+                        var repeats = Math.Clamp(Math.Abs(dy) >= 600 ? Math.Abs(dy) / 360 : Math.Max(1, Math.Abs(dy) / 120), 1, 5);
+                        for (var r = 0; r < repeats; r++)
+                            sp.ScrollVertical(amount);
+                        var after = sp.Current.VerticalScrollPercent;
+                        if (Math.Abs(after - before) > 0.05) return true;
+                    }
+                    if (dx != 0 && cur.HorizontallyScrollable)
+                    {
+                        var before = cur.HorizontalScrollPercent;
+                        var amount = Math.Abs(dx) >= 600
+                            ? (dx > 0 ? ScrollAmount.LargeIncrement : ScrollAmount.LargeDecrement)
+                            : (dx > 0 ? ScrollAmount.SmallIncrement : ScrollAmount.SmallDecrement);
+                        var repeats = Math.Clamp(Math.Abs(dx) >= 600 ? Math.Abs(dx) / 360 : Math.Max(1, Math.Abs(dx) / 120), 1, 5);
+                        for (var r = 0; r < repeats; r++)
+                            sp.ScrollHorizontal(amount);
+                        var after = sp.Current.HorizontalScrollPercent;
+                        if (Math.Abs(after - before) > 0.05) return true;
+                    }
+                }
+                el = walker.GetParent(el);
+            }
+        }
+        catch
+        {
+            // Fall back to atomic SendInput wheel on Chromium / custom surfaces.
+        }
+        return false;
     }
 
     public static FocusedFieldInfo FocusedField(double scaleX, double scaleY)

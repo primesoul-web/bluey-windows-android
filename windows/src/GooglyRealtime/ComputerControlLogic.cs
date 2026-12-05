@@ -346,26 +346,88 @@ public static class ComputerControlLogic
         };
     }
 
-    public readonly record struct AppCandidate(string Name, string LaunchTarget, bool IsRunning = false, int ProcessId = 0);
+    public readonly record struct AppCandidate(
+        string Name,
+        string LaunchTarget,
+        bool IsRunning = false,
+        int ProcessId = 0,
+        long WindowHandle = 0);
 
-    /// <summary>Matches running windows/installed apps in exact → prefix → contains priority.</summary>
+    private static readonly IReadOnlyDictionary<string, string[]> AppAliases =
+        new Dictionary<string, string[]>(StringComparer.Ordinal)
+        {
+            ["chrome"] = ["google chrome", "chrome"],
+            ["edge"] = ["microsoft edge", "msedge"],
+            ["ms edge"] = ["microsoft edge", "msedge"],
+            ["vs code"] = ["visual studio code", "vscode", "code"],
+            ["vscode"] = ["visual studio code", "vscode", "code"],
+            ["code"] = ["visual studio code", "code"],
+            ["file explorer"] = ["explorer", "file explorer", "windows explorer"],
+            ["files"] = ["file explorer", "explorer"],
+            ["explorer"] = ["file explorer", "explorer", "windows explorer"],
+            ["terminal"] = ["windows terminal", "terminal", "wt"],
+            ["wt"] = ["windows terminal", "wt"],
+            ["cmd"] = ["command prompt", "cmd"],
+            ["command prompt"] = ["command prompt", "cmd"],
+            ["powershell"] = ["windows powershell", "powershell", "pwsh"],
+            ["calc"] = ["calculator", "calc"],
+            ["paint"] = ["paint", "mspaint"],
+            ["settings"] = ["settings", "ms-settings"],
+            ["word"] = ["microsoft word", "winword"],
+            ["excel"] = ["microsoft excel", "excel"],
+            ["powerpoint"] = ["microsoft powerpoint", "powerpnt"],
+        };
+
+    /// <summary>Matches running windows/installed apps in exact → prefix → executable stem → contains priority.</summary>
     public static AppCandidate? MatchApp(string? wantedRaw, IReadOnlyList<AppCandidate> candidates)
     {
-        var wanted = NormalizeAppQuery(wantedRaw);
-        if (string.IsNullOrEmpty(wanted) || candidates.Count == 0) return null;
+        var baseQuery = NormalizeAppQuery(wantedRaw);
+        if (string.IsNullOrEmpty(baseQuery) || candidates.Count == 0) return null;
+
+        var queries = new List<string> { baseQuery };
+        if (AppAliases.TryGetValue(baseQuery, out var extra))
+        {
+            foreach (var alias in extra)
+            {
+                if (!queries.Contains(alias, StringComparer.Ordinal))
+                    queries.Add(alias);
+            }
+        }
 
         var running = candidates.Where(c => c.IsRunning).ToArray();
         var installed = candidates.Where(c => !c.IsRunning).ToArray();
 
-        AppCandidate? SearchPool(IReadOnlyList<AppCandidate> pool)
+        static string TargetStem(AppCandidate c)
         {
+            var raw = c.LaunchTarget;
+            if (string.IsNullOrWhiteSpace(raw) || raw.StartsWith("appsfolder:", StringComparison.OrdinalIgnoreCase))
+                return "";
+            var colon = raw.LastIndexOf(':');
+            if (colon > 1 && raw.EndsWith(":", StringComparison.Ordinal))
+                return raw.TrimEnd(':').ToLowerInvariant();
+            var slash = Math.Max(raw.LastIndexOf('\\'), raw.LastIndexOf('/'));
+            var file = slash >= 0 ? raw[(slash + 1)..] : raw;
+            return NormalizeAppQuery(file);
+        }
+
+        static AppCandidate? SearchPoolForQuery(IReadOnlyList<AppCandidate> pool, string q)
+        {
+            // Skip background updater/helper helpers if non-exact when exact/cleaner app exists.
             foreach (var c in pool)
-                if (NormalizeAppQuery(c.Name).Equals(wanted, StringComparison.Ordinal))
+                if (NormalizeAppQuery(c.Name).Equals(q, StringComparison.Ordinal))
                     return c;
+
+            foreach (var c in pool)
+            {
+                var stem = TargetStem(c);
+                if (!string.IsNullOrEmpty(stem) && stem.Equals(q, StringComparison.Ordinal))
+                    return c;
+            }
+
             AppCandidate? prefixBest = null;
             foreach (var c in pool)
             {
-                if (NormalizeAppQuery(c.Name).StartsWith(wanted, StringComparison.Ordinal) &&
+                if (NormalizeAppQuery(c.Name).StartsWith(q, StringComparison.Ordinal) &&
                     (prefixBest is null || c.Name.Length < prefixBest.Value.Name.Length))
                     prefixBest = c;
             }
@@ -374,14 +436,33 @@ public static class ComputerControlLogic
             AppCandidate? containsBest = null;
             foreach (var c in pool)
             {
-                if (NormalizeAppQuery(c.Name).Contains(wanted, StringComparison.Ordinal) &&
+                if (NormalizeAppQuery(c.Name).Contains(q, StringComparison.Ordinal) &&
                     (containsBest is null || c.Name.Length < containsBest.Value.Name.Length))
                     containsBest = c;
             }
-            return containsBest;
+            if (containsBest is not null) return containsBest;
+
+            AppCandidate? stemContains = null;
+            foreach (var c in pool)
+            {
+                var stem = TargetStem(c);
+                if (!string.IsNullOrEmpty(stem) && stem.Contains(q, StringComparison.Ordinal) &&
+                    (stemContains is null || c.Name.Length < stemContains.Value.Name.Length))
+                    stemContains = c;
+            }
+            return stemContains;
         }
 
-        return SearchPool(running) ?? SearchPool(installed);
+        foreach (var pool in new[] { running, installed })
+        {
+            foreach (var q in queries)
+            {
+                if (SearchPoolForQuery(pool, q) is { } found)
+                    return found;
+            }
+        }
+
+        return null;
     }
 
     public static string NormalizeAppQuery(string? name)

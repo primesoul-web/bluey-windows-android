@@ -32,18 +32,18 @@ public class PointingMathTests
         c.Enqueue(s3, r3);
         Assert.Equal(2, c.PendingCount);
 
-        // Within 1.0 + 2.2 = 3.2 s hold window: must wait before popping Spot 2.
-        Assert.Equal(ChoreographKind.Wait, c.Step(13.15, isHome: false).Kind);
+        // Within 0.9 + 1.0 = 1.9 s hold window: must wait before popping Spot 2.
+        Assert.Equal(ChoreographKind.Wait, c.Step(11.85, isHome: false).Kind);
         Assert.Equal(2, c.PendingCount);
 
-        // At 13.2 s, pops Spot 2 (FIFO).
-        var step2 = c.Step(13.2, isHome: false);
+        // At 11.9 s, pops Spot 2 (FIFO).
+        var step2 = c.Step(11.9, isHome: false);
         Assert.Equal(ChoreographKind.FlyTo, step2.Kind);
         Assert.Equal(s2, step2.Spot);
         Assert.Equal(1, c.PendingCount);
 
-        // At 16.4 s, pops Spot 3.
-        var step3 = c.Step(16.4, isHome: false);
+        // At 13.8 s, pops Spot 3.
+        var step3 = c.Step(13.8, isHome: false);
         Assert.Equal(ChoreographKind.FlyTo, step3.Kind);
         Assert.Equal(s3, step3.Spot);
         Assert.Equal(0, c.PendingCount);
@@ -55,34 +55,35 @@ public class PointingMathTests
         var c = new PointingChoreographer();
         var spot = new Pt(400, 300);
         c.Enqueue(spot, GridMath.SpotRect(spot));
-        Assert.Equal(ChoreographKind.FlyTo, c.Step(10.0, isHome: true).Kind); // holdUntil = 13.2
+        Assert.Equal(ChoreographKind.FlyTo, c.Step(10.0, isHome: true).Kind); // holdUntil = 11.9
 
         // Model streams caption while pointing, requests stop_pointing, then captionDone arms readTime.
         c.SetSpeaking(true, 10.5);
         c.RequestHome();
         var readTime = CaptionGeometry.ReadTimeSeconds("Right there, top left button."); // 5 words → 5.8 s
 
-        // Past the 3.2 s min-hold (t=14.0), cursor MUST stay on the spot while still speaking/reading.
-        Assert.Equal(ChoreographKind.Wait, c.Step(14.0, isHome: false).Kind);
+        // Past the 1.9 s min-hold (t=12.5), cursor MUST stay on the spot while still speaking/reading.
+        Assert.Equal(ChoreographKind.Wait, c.Step(12.5, isHome: false).Kind);
 
         // Read timer fires at 10.5 + readTime (= 16.3): Speaking flips false → stamps quietSince = 16.3.
         var doneAt = 10.5 + readTime;
         c.SetSpeaking(false, doneAt);
-        // Must wait > 1.2 s after quiet before heading home.
-        Assert.Equal(ChoreographKind.Wait, c.Step(doneAt + 1.1, isHome: false).Kind);
-        Assert.Equal(ChoreographKind.GoHome, c.Step(doneAt + 1.25, isHome: false).Kind);
-        Assert.Equal(ChoreographKind.Stop, c.Step(doneAt + 1.5, isHome: true).Kind);
+        // Must wait > 0.35 s after quiet before heading home.
+        Assert.Equal(ChoreographKind.Wait, c.Step(doneAt + 0.3, isHome: false).Kind);
+        Assert.Equal(ChoreographKind.GoHome, c.Step(doneAt + 0.4, isHome: false).Kind);
+        Assert.Equal(ChoreographKind.Stop, c.Step(doneAt + 0.7, isHome: true).Kind);
     }
 
     [Fact]
-    public void Idle_pointing_without_stop_pointing_returns_home_after_five_seconds()
+    public void Idle_pointing_without_stop_pointing_returns_home_promptly()
     {
         var c = new PointingChoreographer();
         c.Enqueue(new Pt(300, 300), GridMath.SpotRect(new Pt(300, 300)));
-        Assert.Equal(ChoreographKind.FlyTo, c.Step(0.0, isHome: true).Kind); // quietSince = 0.0, holdUntil = 3.2
+        Assert.Equal(ChoreographKind.FlyTo, c.Step(0.0, isHome: true).Kind); // quietSince = 0.0, holdUntil = 1.9
 
-        Assert.Equal(ChoreographKind.Wait, c.Step(4.9, isHome: false).Kind);
-        Assert.Equal(ChoreographKind.GoHome, c.Step(5.1, isHome: false).Kind);
+        Assert.Equal(ChoreographKind.Wait, c.Step(1.85, isHome: false).Kind);
+        Assert.Equal(ChoreographKind.Wait, c.Step(2.35, isHome: false).Kind);
+        Assert.Equal(ChoreographKind.GoHome, c.Step(2.45, isHome: false).Kind);
     }
 
     [Fact]

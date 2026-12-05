@@ -244,4 +244,25 @@ public class ComputerControlTests
         Assert.Contains("L1 @200,220 \"Hello world\" | W1=Hello W2=world", text);
         Assert.Contains("The user's mouse pointer is at @140,220, on W1 \"Hello\". When they say \"this\", \"that\" or \"here\", they mean what's at their mouse pointer.", text);
     }
+
+    [Fact]
+    public void MatchApp_ResolvesAliasesStemsAndWindowHandles()
+    {
+        var candidates = new List<ComputerControlLogic.AppCandidate>
+        {
+            new("Work Browser", @"C:\Program Files\Google\Chrome\Application\chrome.exe", IsRunning: false),
+            new("Visual Studio Code", @"C:\Users\User\AppData\Local\Programs\Microsoft VS Code\Code.exe", IsRunning: true, ProcessId: 101, WindowHandle: 999),
+            new("Settings", "ms-settings:", IsRunning: false),
+            new("File Explorer", "explorer.exe", IsRunning: false),
+        };
+
+        var vs = ComputerControlLogic.MatchApp("vs code", candidates);
+        Assert.NotNull(vs);
+        Assert.Equal("Visual Studio Code", vs!.Value.Name);
+        Assert.Equal(999, vs.Value.WindowHandle);
+
+        Assert.Equal("Work Browser", ComputerControlLogic.MatchApp("chrome", candidates)?.Name);
+        Assert.Equal("Settings", ComputerControlLogic.MatchApp("settings", candidates)?.Name);
+        Assert.Equal("File Explorer", ComputerControlLogic.MatchApp("files", candidates)?.Name);
+    }
 }

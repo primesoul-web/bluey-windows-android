@@ -17,7 +17,7 @@ namespace GooglyWindows;
 /// </summary>
 internal static class ScreenReader
 {
-    public sealed record CaptureResult(ScreenSnapshot Snapshot, string JpegBase64, bool BlockedByAdmin);
+    public sealed record CaptureResult(ScreenSnapshot Snapshot, string JpegBase64, bool BlockedByAdmin, IntPtr TargetHwnd = default);
 
     private static readonly Lazy<OcrEngine?> LazyOcr = new(() =>
         OcrEngine.TryCreateFromUserProfileLanguages() ??
@@ -87,7 +87,7 @@ internal static class ScreenReader
         var controlsResult = controlsTask.Result;
         var ocrEntries = ocrTask.Result;
         var snapshot = new ScreenSnapshot(dipBounds, controlsResult.AppName, controlsResult.Controls, ocrEntries);
-        return new CaptureResult(snapshot, jpegTask.Result, controlsResult.BlockedByAdmin);
+        return new CaptureResult(snapshot, jpegTask.Result, controlsResult.BlockedByAdmin, controlsResult.TargetHwnd);
     }
 
     public static (double ScaleX, double ScaleY) GetPrimaryScale(OverlayWindow overlay)
